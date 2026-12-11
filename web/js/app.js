@@ -1,7 +1,7 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
-export const APP_VERSION = '0.3.2';
+export const APP_VERSION = '0.3.3';
 
 const ui = {
   showDone: false,
@@ -136,7 +136,6 @@ function renderControl() {
         ${l.remaining >= 0
           ? `<span>Залишок ${B.formatUAH(l.remaining)}</span>`
           : `<span class="over">Понад ліміт ${B.formatUAH(-l.remaining)}</span>`}
-        ${l.perDay != null && l.remaining > 0 ? `<span>${B.formatUAH(l.perDay)}/день</span>` : ''}
       </div>
       ${l.planned > 0 ? `<div class="foot"><span>📌 Заплановано ще ${B.formatUAH(l.planned)}</span>${l.planned > Math.max(l.remaining, 0) ? '<span class="over">не вміщається в ліміт</span>' : ''}</div>` : ''}
     </article>`).join('');
