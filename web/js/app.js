@@ -1,7 +1,7 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.3.1';
 
 const ui = {
   showDone: false,
@@ -203,14 +203,11 @@ function renderMoney() {
 
   let projection = null;
   if (balance != null && phase !== 'past') {
-    const all = B.projectCashflow({ today, to: lastDay(month), balance, planned: S.state.planned, incomes: S.state.incomes, normFor: normForFactory(today) });
+    const normFor = S.state.settings.projectNorms ? normForFactory(today) : () => 0;
+    const all = B.projectCashflow({ today, to: lastDay(month), balance, planned: S.state.planned, incomes: S.state.incomes, normFor });
     const days = all.days.filter((d) => B.monthOf(d.day) === month);
     let min = null;
-    for (const d of days) {
-      const outflow = d.items.filter((x) => x.kind === 'planned').reduce((a, x) => a + x.amount, 0);
-      const low = d.start - outflow - d.norm;
-      if (!min || low < min.balance) min = { day: d.day, balance: low };
-    }
+    for (const d of days) if (!min || d.low < min.balance) min = { day: d.day, balance: d.low };
     projection = { days, min, end: days.at(-1)?.end ?? balance, start: days[0]?.start ?? balance };
   }
 
@@ -256,10 +253,14 @@ function renderMoney() {
     const eventDays = projection.days.filter((d) => d.items.length || d.day === projection.min.day);
     timeline = `
       <div class="section-head"><h2>По днях</h2></div>
-      <p class="hint">Прогноз враховує заплановане, очікувані надходження та щоденні витрати за лімітами (≈ ${B.formatUAH(norm)}/день).</p>
+      <label class="toggle"><input type="checkbox" data-setting="projectNorms" ${S.state.settings.projectNorms ? 'checked' : ''}>
+        <span>Додавати щоденні витрати за лімітами${S.state.settings.projectNorms ? ` (≈ ${B.formatUAH(norm)}/день)` : ''}</span></label>
+      <p class="hint">${S.state.settings.projectNorms
+        ? 'Прогноз: заплановане, надходження й незаплановані залишки лімітів, розкладені по днях.'
+        : 'Прогноз як у таблиці: лише заплановане й очікувані надходження. Оплачене позначайте галочкою, щоб воно не віднімалось двічі.'}</p>
       ${eventDays.length ? eventDays.map((d) => `
         <div class="day"><span>${esc(B.dayTitle(d.day, today))}</span>
-          <span class="num ${d.end < minBalance ? 'neg' : ''}">залишок ≈ ${B.formatUAH(d.end)}</span></div>
+          <span class="num ${d.low < minBalance ? 'neg' : ''}">залишок ≈ ${B.formatUAH(d.end)}</span></div>
         <div class="list">
           ${d.items.length ? d.items.map((x) => {
             if (x.kind === 'income') {
@@ -375,6 +376,7 @@ async function renderMore() {
     <div class="section-head"><h2>Вставити текстом</h2></div>
     <textarea id="paste-csv" class="paste" rows="6" placeholder="Дата,Категорія,Сума,Коментар&#10;24.12.2026,Подарунки,1350,Різдво"></textarea>
     <button class="button" data-action="paste-plan">Додати як заплановане</button>
+    <button class="button" data-action="paste-replace">Замінити весь план вставленим</button>
     <button class="button" data-action="paste-expenses">Додати як витрати</button>
     <p class="hint">Для плану категорія «Дохід» додає очікуване надходження, а «${esc(S.FIXED)}» означає платіж поза категоріями: оренда, комунальні, кредит. Коментар стає назвою.</p>`;
 
@@ -613,10 +615,18 @@ $view.addEventListener('click', async (event) => {
   } else if (action === 'toggle-done') {
     ui.showDone = !ui.showDone;
     render();
-  } else if (action === 'paste-plan' || action === 'paste-expenses') {
+  } else if (action === 'paste-plan' || action === 'paste-expenses' || action === 'paste-replace') {
     const text = document.getElementById('paste-csv').value;
     const { items, skipped } = B.expensesFromCSV(text);
     if (!items.length) { toast('Не знайдено рядків із датою й сумою'); return; }
+    if (action === 'paste-replace') {
+      const open = S.state.planned.filter((p) => !p.doneAt).length + S.state.incomes.filter((i) => !i.receivedAt).length;
+      if (!confirm(`Видалити весь неоплачений план і неотримані надходження (${open}) та додати ${items.length} рядків зі вставленого? Оплачене й отримане залишиться.`)) return;
+      S.clearOpenPlan();
+      const { added, incomes, unknown } = S.importPlanned(items);
+      toast(`План замінено: ${added} витрат, ${incomes} надходжень${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
+      return;
+    }
     const what = action === 'paste-plan' ? 'запланованих' : 'витрат';
     if (!confirm(`Додати ${items.length} ${what}?${skipped ? ` Пропущено рядків без дати чи суми: ${skipped}.` : ''}`)) return;
     if (action === 'paste-plan') {
@@ -635,6 +645,11 @@ $view.addEventListener('click', async (event) => {
 
 $view.addEventListener('change', async (event) => {
   const input = event.target;
+  if (input.dataset?.setting) {
+    S.setSetting(input.dataset.setting, input.checked);
+    haptic();
+    return;
+  }
   if (input.dataset?.limit) {
     const amount = input.value.trim() ? B.parseAmount(input.value) : 0;
     if (amount === null) { toast('Не схоже на суму'); return; }

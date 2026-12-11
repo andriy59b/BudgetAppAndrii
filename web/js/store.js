@@ -18,6 +18,20 @@ export let state = load();
 state.planned ??= []; // поле з'явилось у v0.2
 state.incomes ??= []; // v0.3: надходження (заплановані й отримані)
 state.balance ??= null; // v0.3: записаний баланс {amount, date, at}
+state.settings ??= { projectNorms: false }; // прогноз: лише заплановане (як у таблиці) чи ще й денні норми
+
+export function setSetting(key, value) {
+  state.settings[key] = value;
+  commit();
+}
+
+/** Видаляє неоплачене заплановане й неотримані надходження (оплачене й отримане лишається). */
+export function clearOpenPlan() {
+  const removed = state.planned.filter((p) => !p.doneAt).length + state.incomes.filter((i) => !i.receivedAt).length;
+  state.planned = state.planned.filter((p) => p.doneAt);
+  state.incomes = state.incomes.filter((i) => i.receivedAt);
+  return removed;
+}
 
 /** Назви категорії в CSV, що означають надходження. */
 export const INCOME_NAMES = ['дохід', 'надходження', 'виплата'];

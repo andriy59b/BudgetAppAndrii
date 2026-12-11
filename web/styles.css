@@ -238,3 +238,5 @@ h1.title { font-size: 1.9rem; font-weight: 800; margin: 8px 4px 4px; letter-spac
 .neg { color: var(--exceeded) !important; }
 .amount.plus { color: var(--ok); }
 .segmented.three { grid-template-columns: repeat(3, 1fr); }
+.toggle { display: flex; align-items: center; gap: 10px; margin: 4px 6px; font-size: 0.9rem; min-height: 44px; }
+.toggle input { width: 22px; height: 22px; accent-color: var(--accent); flex: none; }

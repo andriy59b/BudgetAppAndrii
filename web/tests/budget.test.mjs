@@ -213,8 +213,19 @@ test('прогноз по днях: прострочене на сьогодні
   assert.equal(days.length, 5);
   assert.equal(days[0].items.length, 1);
   assert.equal(days[0].end, 300000 - 50000 - 20000);
-  // 14-го: старт 230000 − 2×20000 = 190000; мінімум 190000 − 100000 − 20000 = 70000, потім +6000 грн
+  // 14-го: старт 190000; спершу щоденні 200 грн, потім виплата, і лише після неї оренда (обов'язкова)
   assert.equal(days[3].start, 190000);
-  assert.equal(days[3].end, 190000 - 100000 - 20000 + 600000);
-  assert.deepEqual(min, { day: '2026-12-14', balance: 70000 });
+  assert.equal(days[3].low, 170000);
+  assert.equal(days[3].end, 190000 - 20000 + 600000 - 100000);
+  assert.deepEqual(min, { day: '2026-12-14', balance: 170000 });
+});
+
+test('покупка за категорією в день виплати — до виплати', () => {
+  const { days } = B.projectCashflow({
+    today: '2026-12-25', to: '2026-12-25', balance: 50000,
+    planned: [{ date: '2026-12-25', categoryId: 'transport', amount: 30000 }, { date: '2026-12-25', categoryId: null, amount: 543500 }],
+    incomes: [{ date: '2026-12-25', amount: 2060000 }],
+  });
+  assert.equal(days[0].low, 20000);
+  assert.equal(days[0].end, 50000 - 30000 + 2060000 - 543500);
 });

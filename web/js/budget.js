@@ -363,8 +363,10 @@ export function currentBalance({ anchor, expenses, planned, incomes }) {
 /**
  * Прогноз залишку від сьогодні до `to` включно.
  * Прострочене (дата раніше сьогодні, але не оплачене / не отримане) переноситься на сьогодні.
+ * Порядок у межах дня, як у таблиці: щоденні витрати → покупки за категоріями → надходження (ввечері)
+ * → обов'язкові платежі й відкладення (їх роблять після виплати).
  * @param {(day:string)=>number} normFor орієнтовні щоденні витрати за категоріями на цей день
- * @returns {{days:{day:string,items:object[],norm:number,start:number,end:number}[], min:{day:string,balance:number}|null}}
+ * @returns {{days:{day:string,items:object[],norm:number,start:number,low:number,end:number}[], min:{day:string,balance:number}|null}}
  */
 export function projectCashflow({ today, to, balance, planned, incomes, normFor = () => 0 }) {
   const byDay = new Map();
@@ -375,20 +377,22 @@ export function projectCashflow({ today, to, balance, planned, incomes, normFor 
   };
   for (const i of incomes) if (!i.receivedAt && i.date <= to) push(i.date, { kind: 'income', ...i });
   for (const p of planned) if (!p.doneAt && p.date <= to) push(p.date, { kind: 'planned', ...p });
+  const rank = (x) => (x.kind === 'income' ? 1 : x.categoryId ? 0 : 2);
 
   const days = [];
   let running = balance;
   let min = null;
   for (let day = today; day <= to; day = shiftDay(day, 1)) {
-    const items = (byDay.get(day) ?? []).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'income' ? 1 : -1));
+    const items = (byDay.get(day) ?? []).sort((a, b) => rank(a) - rank(b));
     const norm = Math.max(0, normFor(day));
     const start = running;
-    for (const item of items) running += item.kind === 'income' ? item.amount : -item.amount;
     running -= norm;
-    days.push({ day, items, norm, start, end: running });
-    // Найнижча точка дня: до надходжень (вони зазвичай увечері), після витрат.
-    const outflow = items.filter((x) => x.kind === 'planned').reduce((a, x) => a + x.amount, 0);
-    const low = start - outflow - norm;
+    let low = running;
+    for (const item of items) {
+      running += item.kind === 'income' ? item.amount : -item.amount;
+      low = Math.min(low, running);
+    }
+    days.push({ day, items, norm, start, low, end: running });
     if (!min || low < min.balance) min = { day, balance: low };
   }
   return { days, min };
