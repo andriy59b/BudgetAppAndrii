@@ -1,6 +1,8 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
+export const APP_VERSION = '0.2.1';
+
 const ui = {
   showDone: false,
   tab: 'control',
@@ -238,6 +240,7 @@ async function renderMore() {
       <div><b>Дані</b></div>
       <div class="muted small" style="margin-top:4px">Витрат у журналі: ${count}. Усе зберігається лише на цьому пристрої.</div>
       <div class="muted small" id="persist" style="margin-top:4px"></div>
+      <div class="muted small" style="margin-top:4px">Версія застосунку: ${APP_VERSION}</div>
     </div>
     <button class="button" data-action="export">Експорт витрат у CSV</button>
     <button class="button" data-action="import">Імпорт витрат із CSV</button>
@@ -556,6 +559,17 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) rend
 render();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js');
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((registration) => {
+    // Перевіряємо оновлення щоразу, коли застосунок повертається на екран.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) registration.update(); });
+  });
+  // Нова версія взяла керування — перезавантажуємося один раз, щоб показати її.
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    reloaded = true;
+    location.reload();
+  });
 }
 navigator.storage?.persist?.();

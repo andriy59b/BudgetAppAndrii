@@ -1,5 +1,5 @@
 // Офлайн-кеш оболонки застосунку. Змініть VERSION після оновлення файлів.
-const VERSION = 'budget-v2';
+const VERSION = 'budget-v3';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/budget.js', 'js/store.js', 'js/seed.js',
@@ -22,7 +22,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    fetch(event.request)
+    // cache: 'no-cache' — завжди перепитуємо сервер, не довіряючи HTTP-кешу браузера (GitHub Pages тримає файли до 10 хв).
+    fetch(event.request, { cache: 'no-cache' })
       .then((response) => {
         if (response.ok && new URL(event.request.url).origin === self.location.origin) {
           const copy = response.clone();
