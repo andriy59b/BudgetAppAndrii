@@ -1,0 +1,141 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as B from '../js/budget.js';
+
+const NB = ' ';
+const cats = [
+  { id: 'food', name: 'Продукти', icon: '🛒', color: '#34C759', order: 0 },
+  { id: 'transport', name: 'Транспорт', icon: '🚋', color: '#0A84FF', order: 1 },
+  { id: 'cafe', name: 'Кафе й ресторани', icon: '☕', color: '#FF9F0A', order: 2 },
+];
+const e = (date, categoryId, uah, extra = {}) => ({ date, categoryId, amount: uah * 100, ...extra });
+
+test('статуси: Увага з 80%, Перевищено лише понад ліміт', () => {
+  assert.equal(B.statusOf(100000, 0), 'ok');
+  assert.equal(B.statusOf(100000, 79900), 'ok');
+  assert.equal(B.statusOf(100000, 80000), 'warning');
+  assert.equal(B.statusOf(100000, 100000), 'warning');
+  assert.equal(B.statusOf(100000, 100001), 'exceeded');
+  assert.equal(B.statusOf(0, 0), 'ok');
+  assert.equal(B.statusOf(0, 5000), 'exceeded');
+});
+
+test('дати за Києвом', () => {
+  // 31.12 22:30 UTC = 01.01 00:30 за Києвом
+  assert.equal(B.todayKyiv(new Date('2026-12-31T22:30:00Z')), '2027-01-01');
+  assert.equal(B.todayKyiv(new Date('2026-12-11T10:00:00Z')), '2026-12-11');
+  assert.equal(B.addMonths('2026-12', 1), '2027-01');
+  assert.equal(B.addMonths('2027-01', -1), '2026-12');
+  assert.equal(B.addMonths('2026-12', -12), '2025-12');
+  assert.equal(B.daysInMonth('2027-02'), 28);
+  assert.equal(B.monthTitle('2026-12'), 'Грудень 2026');
+  assert.equal(B.dayTitle('2026-12-07', '2026-12-11'), 'пн, 7 грудня');
+  assert.equal(B.dayTitle('2026-12-10', '2026-12-11'), 'Учора');
+  assert.equal(B.shiftDay('2027-01-01', -1), '2026-12-31');
+});
+
+test('днів лишилось', () => {
+  assert.equal(B.daysLeft('2026-12', '2026-12-11'), 21);
+  assert.equal(B.daysLeft('2026-12', '2026-12-31'), 1);
+  assert.equal(B.daysLeft('2026-12', '2027-01-05'), 0);
+  assert.equal(B.daysLeft('2026-12', '2026-11-20'), 31);
+});
+
+test('підсумок поточного місяця', () => {
+  const s = B.summarize({
+    month: '2026-12', today: '2026-12-11', categories: cats,
+    limits: { food: 500000, transport: 90000 },
+    expenses: [
+      e('2026-12-03', 'food', 625), e('2026-12-07', 'food', 600), e('2026-12-11', 'food', 610),
+      e('2026-12-10', 'transport', 800), e('2026-11-30', 'food', 9999),
+      e('2026-12-11', 'food', 5000, { draft: true }),
+    ],
+  });
+  assert.equal(s.phase, 'current');
+  assert.deepEqual(s.lines.map((l) => l.name), ['Продукти', 'Транспорт']);
+  const [food, transport] = s.lines;
+  assert.equal(food.spent, 183500);
+  assert.equal(food.status, 'ok');
+  assert.equal(food.perDay, 17900); // (5000 − 1225) / 21 = 179,76 → 179
+  assert.equal(transport.status, 'warning');
+  assert.equal(transport.perDay, 400);
+  assert.equal(s.spentToday, 61000);
+  assert.equal(s.todayAllowance, 17900 + 400 - 61000);
+  assert.equal(s.worst.name, 'Транспорт');
+});
+
+test('без категорії, минулий і майбутній місяць', () => {
+  const unc = B.summarize({ month: '2026-12', today: '2026-12-11', categories: cats, limits: {},
+    expenses: [e('2026-12-01', null, 100)] });
+  assert.deepEqual(unc.lines.map((l) => [l.name, l.status]), [[B.UNCATEGORIZED, 'exceeded']]);
+
+  const past = B.summarize({ month: '2026-11', today: '2026-12-11', categories: cats, limits: { food: 500000 }, expenses: [] });
+  assert.equal(past.todayAllowance, null);
+  assert.equal(past.lines[0].perDay, null);
+
+  const future = B.summarize({ month: '2027-02', today: '2026-12-11', categories: cats,
+    limits: { food: 500000, cafe: 200000 }, expenses: [] });
+  assert.equal(future.daysLeft, 28);
+  assert.equal(future.todayAllowance, 17800 + 7100);
+});
+
+test('формат гривні', () => {
+  assert.equal(B.formatUAH(123400), `1${NB}234${NB}грн`);
+  assert.equal(B.formatUAH(1250), `12,5${NB}грн`);
+  assert.equal(B.formatUAH(1205), `12,05${NB}грн`);
+  assert.equal(B.formatUAH(-30000), `−300${NB}грн`);
+  assert.equal(B.formatUAH(0), `0${NB}грн`);
+  assert.equal(B.formatNumber(123456700), `1${NB}234${NB}567`);
+});
+
+test('розбір суми', () => {
+  assert.equal(B.parseAmount('1 234,50'), 123450);
+  assert.equal(B.parseAmount('1234.5'), 123450);
+  assert.equal(B.parseAmount('UAH 99,00'), 9900);
+  assert.equal(B.parseAmount('1,234.56'), 123456);
+  assert.equal(B.parseAmount('0,1'), 10);
+  assert.equal(B.parseAmount('грн'), null);
+  assert.equal(B.parseAmount(''), null);
+});
+
+test('цифрова клавіатура', () => {
+  let t = '';
+  for (const k of '0012,345') t = B.typeKey(t, k);
+  assert.equal(t, '12,34');
+  assert.equal(B.inputToKop(t), 1234);
+  t = B.typeKey(B.typeKey(B.typeKey(t, '⌫'), '⌫'), '⌫');
+  assert.equal(t, '12');
+  t = B.typeKey(B.typeKey(t, ','), ',');
+  assert.equal(t, '12,');
+  let big = '';
+  for (const k of '123456789') big = B.typeKey(big, k);
+  assert.equal(big, '1234567');
+  assert.equal(B.displayInput(big), `1${NB}234${NB}567`);
+  assert.equal(B.displayInput(''), '0');
+  assert.equal(B.displayInput('5,'), '5,');
+  assert.equal(B.kopToInput(123450), '1234,5');
+});
+
+test('CSV: експорт і повторний імпорт', () => {
+  const byId = new Map(cats.map((c) => [c.id, c]));
+  const csv = B.expensesToCSV([
+    { ...e('2026-12-07', 'food', 600), createdAt: 2 },
+    { date: '2026-12-03', categoryId: 'cafe', amount: 12550, comment: 'Кава, "лате"', createdAt: 1 },
+    { ...e('2026-12-08', 'food', 1), draft: true, createdAt: 3 },
+  ], byId);
+  assert.equal(csv.split('\r\n')[0], 'Дата,Категорія,Сума,Коментар');
+  assert.equal(csv.split('\r\n')[1], '03.12.2026,Кафе й ресторани,125.5,"Кава, ""лате"""');
+  const back = B.expensesFromCSV(csv);
+  assert.equal(back.skipped, 0);
+  assert.deepEqual(back.items, [
+    { date: '2026-12-03', categoryName: 'Кафе й ресторани', amount: 12550, comment: 'Кава, "лате"' },
+    { date: '2026-12-07', categoryName: 'Продукти', amount: 60000, comment: '' },
+  ]);
+});
+
+test('CSV: крапка з комою, українська кома в сумі, порожні рядки', () => {
+  const text = '﻿Дата;Категорія;Сума;Коментар\n9.12.2026;Транспорт;1 234,5;Uklon\n\n;;;\nабв;Інше;10;\n';
+  const r = B.expensesFromCSV(text);
+  assert.deepEqual(r.items, [{ date: '2026-12-09', categoryName: 'Транспорт', amount: 123450, comment: 'Uklon' }]);
+  assert.equal(r.skipped, 1);
+});

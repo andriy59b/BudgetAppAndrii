@@ -1,0 +1,322 @@
+// Доменна логіка без DOM: дати за Києвом, гроші в копійках, розрахунок бюджету, CSV.
+
+export const TIME_ZONE = 'Europe/Kyiv';
+export const UNCATEGORIZED = 'Без категорії';
+
+export const MONTH_NAMES = [
+  'Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень',
+  'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень',
+];
+const MONTH_GENITIVE = [
+  'січня', 'лютого', 'березня', 'квітня', 'травня', 'червня',
+  'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня',
+];
+const WEEKDAYS = ['нд', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+
+// ---------- Дати ----------
+// День зберігається рядком 'YYYY-MM-DD' (київська дата), місяць — 'YYYY-MM'.
+
+const kyivFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+/** Сьогоднішня дата за Києвом: '2026-12-11'. */
+export function todayKyiv(now = new Date()) {
+  return kyivFormatter.format(now);
+}
+
+export function monthOf(day) { return day.slice(0, 7); }
+
+export function addMonths(month, delta) {
+  const [y, m] = month.split('-').map(Number);
+  const index = y * 12 + (m - 1) + delta;
+  return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
+}
+
+export function daysInMonth(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+export function monthTitle(month) {
+  const [y, m] = month.split('-').map(Number);
+  return `${MONTH_NAMES[m - 1]} ${y}`;
+}
+
+export function firstDay(month) { return `${month}-01`; }
+
+/** «пн, 7 грудня», «Сьогодні», «Учора». */
+export function dayTitle(day, today = todayKyiv()) {
+  if (day === today) return 'Сьогодні';
+  if (day === shiftDay(today, -1)) return 'Учора';
+  const [y, m, d] = day.split('-').map(Number);
+  const weekday = WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return `${weekday}, ${d} ${MONTH_GENITIVE[m - 1]}`;
+}
+
+export function shiftDay(day, delta) {
+  const [y, m, d] = day.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
+}
+
+// ---------- Гроші (цілі копійки) ----------
+
+const NBSP = ' ';
+
+/** 123456 коп → «1 234,56». */
+export function formatNumber(kop) {
+  const sign = kop < 0 ? '−' : '';
+  const abs = Math.abs(Math.round(kop));
+  const integer = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, NBSP);
+  const cents = abs % 100;
+  const fraction = cents === 0 ? '' : ',' + String(cents).padStart(2, '0').replace(/0$/, '');
+  return sign + integer + fraction;
+}
+
+/** 123400 коп → «1 234 грн». */
+export function formatUAH(kop) { return formatNumber(kop) + NBSP + 'грн'; }
+
+/** Розбирає суму з тексту в копійки: «1 234,50», «1234.5», «-300 грн», «UAH 99,00». */
+export function parseAmount(text) {
+  if (text == null) return null;
+  let cleaned = '';
+  for (const ch of String(text)) {
+    if (ch >= '0' && ch <= '9') cleaned += ch;
+    else if (ch === ',' || ch === '.') cleaned += '.';
+  }
+  const last = cleaned.lastIndexOf('.');
+  if (last >= 0) cleaned = cleaned.slice(0, last).replaceAll('.', '') + cleaned.slice(last);
+  if (!cleaned || cleaned === '.') return null;
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return null;
+  return Math.round(value * 100);
+}
+
+// ---------- Клавіатура суми ----------
+
+export const MAX_INTEGER_DIGITS = 7;
+
+/** Повертає новий текст суми після натискання клавіші ('0'–'9', ',', '⌫'). */
+export function typeKey(text, key) {
+  if (key === '⌫') {
+    const next = text.slice(0, -1);
+    return next === '0' ? '' : next;
+  }
+  if (key === ',' || key === '.') {
+    if (text.includes(',')) return text;
+    return (text || '0') + ',';
+  }
+  if (!/^\d$/.test(key)) return text;
+  const comma = text.indexOf(',');
+  if (comma >= 0) return text.length - comma - 1 < 2 ? text + key : text;
+  let current = text === '0' ? '' : text;
+  if (current.length >= MAX_INTEGER_DIGITS) return text;
+  if (!current && key === '0') return '0';
+  return current + key;
+}
+
+export function inputToKop(text) { return parseAmount(text) ?? 0; }
+
+export function displayInput(text) {
+  if (!text) return '0';
+  const [integer, fraction] = text.split(',');
+  const grouped = formatNumber(Number(integer || 0) * 100);
+  return fraction === undefined ? grouped : `${grouped},${fraction}`;
+}
+
+export function kopToInput(kop) {
+  return kop > 0 ? formatNumber(kop).replaceAll(NBSP, '') : '';
+}
+
+// ---------- Розрахунок бюджету ----------
+
+/** «Увага» з 80%, «Перевищено» лише понад ліміт. */
+export function statusOf(limit, spent) {
+  if (spent > limit) return 'exceeded';
+  if (limit <= 0) return 'ok';
+  if (spent * 5 >= limit * 4) return 'warning';
+  return 'ok';
+}
+
+export const STATUS_TITLE = { ok: 'Ок', warning: 'Увага', exceeded: 'Перевищено' };
+
+export function phaseOf(month, today) {
+  const current = monthOf(today);
+  if (month < current) return 'past';
+  if (month > current) return 'future';
+  return 'current';
+}
+
+/** Днів до кінця місяця включно з сьогодні; для майбутнього — усі дні. */
+export function daysLeft(month, today) {
+  const phase = phaseOf(month, today);
+  if (phase === 'past') return 0;
+  if (phase === 'future') return daysInMonth(month);
+  return daysInMonth(month) - Number(today.slice(8, 10)) + 1;
+}
+
+/** Денна норма в копійках, округлена вниз до гривні. */
+export function perDay(remaining, days) {
+  if (days <= 0 || remaining <= 0) return 0;
+  return Math.floor(remaining / days / 100) * 100;
+}
+
+/**
+ * @param {object} p
+ * @param {string} p.month 'YYYY-MM'
+ * @param {string} p.today 'YYYY-MM-DD'
+ * @param {{id:string,name:string,icon:string,color:string,order:number,archived?:boolean}[]} p.categories
+ * @param {Record<string, number>} p.limits ліміти місяця: id категорії → копійки
+ * @param {{date:string,amount:number,categoryId:string|null,draft?:boolean}[]} p.expenses
+ */
+export function summarize({ month, today, categories, limits, expenses }) {
+  const phase = phaseOf(month, today);
+  const days = daysLeft(month, today);
+  const known = new Map(categories.map((c) => [c.id, c]));
+  const spent = new Map();
+  const spentBefore = new Map();
+  let spentToday = 0;
+
+  for (const e of expenses) {
+    if (e.draft || monthOf(e.date) !== month) continue;
+    const key = known.has(e.categoryId) ? e.categoryId : UNCATEGORIZED;
+    spent.set(key, (spent.get(key) ?? 0) + e.amount);
+    // Для поточного місяця норма рахується від залишку на початок дня.
+    if (phase !== 'current' || e.date < today) spentBefore.set(key, (spentBefore.get(key) ?? 0) + e.amount);
+    if (e.date === today) spentToday += e.amount;
+  }
+
+  const ordered = categories.filter((c) => !c.archived || spent.has(c.id)).sort((a, b) => a.order - b.order);
+  if (spent.has(UNCATEGORIZED)) {
+    ordered.push({ id: UNCATEGORIZED, name: UNCATEGORIZED, icon: '❔', color: '#8E8E93', order: Infinity });
+  }
+
+  const lines = [];
+  for (const c of ordered) {
+    const limit = limits[c.id] ?? 0;
+    const s = spent.get(c.id) ?? 0;
+    if (limit <= 0 && s <= 0) continue;
+    const before = spentBefore.get(c.id) ?? 0;
+    lines.push({
+      id: c.id, name: c.name, icon: c.icon, color: c.color,
+      limit, spent: s, remaining: limit - s,
+      ratio: limit > 0 ? s / limit : s > 0 ? 1 : 0,
+      status: statusOf(limit, s),
+      perDay: phase === 'past' ? null : perDay(limit - before, days),
+    });
+  }
+
+  const totalLimit = lines.reduce((a, l) => a + l.limit, 0);
+  const totalSpent = lines.reduce((a, l) => a + l.spent, 0);
+  const sumPerDay = lines.reduce((a, l) => a + (l.perDay ?? 0), 0);
+  const worst = lines.filter((l) => l.spent > 0).sort((a, b) => b.ratio - a.ratio)[0] ?? null;
+
+  return {
+    month, phase, lines, daysLeft: days,
+    spentToday: phase === 'current' ? spentToday : 0,
+    todayAllowance: phase === 'past' ? null : phase === 'future' ? sumPerDay : sumPerDay - spentToday,
+    totalLimit, totalSpent, totalRemaining: totalLimit - totalSpent,
+    status: statusOf(totalLimit, totalSpent),
+    worst,
+  };
+}
+
+// ---------- CSV (сумісний із вкладкою «Витрати»: Дата, Категорія, Сума, Коментар) ----------
+
+export const CSV_HEADER = ['Дата', 'Категорія', 'Сума', 'Коментар'];
+
+function csvCell(value) {
+  const s = String(value ?? '');
+  return /[",;\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+}
+
+/** 'YYYY-MM-DD' → 'ДД.ММ.РРРР' */
+export function toSheetDate(day) {
+  const [y, m, d] = day.split('-');
+  return `${d}.${m}.${y}`;
+}
+
+/** Приймає 'ДД.ММ.РРРР', 'ДД.ММ.РР' або 'YYYY-MM-DD'. */
+export function fromSheetDate(text) {
+  const s = String(text).trim();
+  let match = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (match) return `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  match = s.match(/^(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})(?!\d)/);
+  if (match) {
+    const year = match[3].length === 2 ? `20${match[3]}` : match[3];
+    return `${year}-${match[2].padStart(2, '0')}-${match[1].padStart(2, '0')}`;
+  }
+  return null;
+}
+
+/** Сума з крапкою як десятковим роздільником: 1234.5 */
+function csvAmount(kop) {
+  return (kop / 100).toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+}
+
+export function expensesToCSV(expenses, categoriesById) {
+  const rows = [...expenses]
+    .filter((e) => !e.draft)
+    .sort((a, b) => (a.date === b.date ? a.createdAt - b.createdAt : a.date < b.date ? -1 : 1))
+    .map((e) => [
+      toSheetDate(e.date),
+      categoriesById.get(e.categoryId)?.name ?? UNCATEGORIZED,
+      csvAmount(e.amount),
+      [e.merchant, e.comment].filter(Boolean).join(' · '),
+    ]);
+  return [CSV_HEADER, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}
+
+/** Розбирає CSV з комою, крапкою з комою або табуляцією, з лапками. */
+export function parseCSV(text) {
+  const src = text.replace(/^﻿/, '');
+  const firstLine = src.split(/\r?\n/, 1)[0];
+  const delimiter = ['\t', ';', ','].map((d) => [d, firstLine.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"' && src[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delimiter) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+}
+
+/**
+ * CSV → витрати. Колонки шукаються за заголовком (Дата, Категорія, Сума, Коментар).
+ * @returns {{items:{date:string,categoryName:string,amount:number,comment:string}[], skipped:number}}
+ */
+export function expensesFromCSV(text) {
+  const rows = parseCSV(text);
+  if (!rows.length) return { items: [], skipped: 0 };
+  const header = rows[0].map((h) => h.trim().toLowerCase());
+  const col = (name, fallback) => {
+    const i = header.indexOf(name.toLowerCase());
+    return i >= 0 ? i : fallback;
+  };
+  const hasHeader = header.includes('дата');
+  const iDate = col('Дата', 0);
+  const iCat = col('Категорія', 1);
+  const iSum = col('Сума', 2);
+  const iComment = col('Коментар', 3);
+  const items = [];
+  let skipped = 0;
+  for (const r of rows.slice(hasHeader ? 1 : 0)) {
+    const date = fromSheetDate(r[iDate] ?? '');
+    const amount = parseAmount(r[iSum]);
+    if (!date || !amount || amount <= 0) { skipped++; continue; }
+    items.push({ date, categoryName: (r[iCat] ?? '').trim(), amount, comment: (r[iComment] ?? '').trim() });
+  }
+  return { items, skipped };
+}

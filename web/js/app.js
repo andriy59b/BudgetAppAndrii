@@ -1,0 +1,429 @@
+import * as B from './budget.js';
+import * as S from './store.js';
+
+const ui = {
+  tab: 'control',
+  month: B.monthOf(B.todayKyiv()),
+};
+
+const $view = document.getElementById('view');
+const $fab = document.getElementById('fab');
+const $sheet = document.getElementById('sheet');
+const $toast = document.getElementById('toast');
+const $haptic = document.getElementById('haptic');
+
+// ---------- Допоміжне ----------
+
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+
+/** Тактильний відгук: на iOS 18+ через перемикач-«switch», на Android через vibrate. */
+function haptic() {
+  if (navigator.vibrate) navigator.vibrate(10);
+  else $haptic.click();
+}
+
+let toastTimer;
+function toast(text) {
+  $toast.textContent = text;
+  $toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $toast.hidden = true; }, 2200);
+}
+
+function iconHTML(icon, color, size = '') {
+  return `<span class="icon ${size}" style="background:${esc(color)}33" aria-hidden="true">${esc(icon)}</span>`;
+}
+
+function monthSwitcher() {
+  return `
+    <div class="month">
+      <button data-action="month" data-delta="-1" aria-label="Попередній місяць">‹</button>
+      <button class="month-title" data-action="month" data-delta="0" aria-label="${esc(B.monthTitle(ui.month))}, повернутися до поточного">${esc(B.monthTitle(ui.month))}</button>
+      <button data-action="month" data-delta="1" aria-label="Наступний місяць">›</button>
+    </div>`;
+}
+
+function bar(ratio, status) {
+  const width = Math.max(0, Math.min(1, ratio)) * 100;
+  return `<div class="bar ${status}" role="presentation"><i style="width:${width.toFixed(1)}%"></i></div>`;
+}
+
+function summary() {
+  return B.summarize({
+    month: ui.month,
+    today: B.todayKyiv(),
+    categories: S.state.categories,
+    limits: S.limitsFor(ui.month),
+    expenses: S.state.expenses,
+  });
+}
+
+// ---------- Екран «Контроль» ----------
+
+function renderControl() {
+  const s = summary();
+  const caption = { current: 'Можна витратити сьогодні', future: 'На день у цьому місяці', past: 'Залишок за місяць' }[s.phase];
+  const big = s.todayAllowance ?? s.totalRemaining;
+  const ratio = s.totalLimit > 0 ? s.totalSpent / s.totalLimit : 0;
+
+  const cards = s.lines.map((l) => `
+    <article class="cat ${l.status}" aria-label="${esc(l.name)}: ${esc(B.STATUS_TITLE[l.status])}">
+      <div class="row">
+        ${iconHTML(l.icon, l.color)}
+        <div>
+          <div class="name">${esc(l.name)}</div>
+          <div class="sub">${B.formatUAH(l.spent)} з ${B.formatUAH(l.limit)}</div>
+        </div>
+        <span class="badge ${l.status}">${B.STATUS_TITLE[l.status]}</span>
+      </div>
+      ${bar(l.ratio, l.status)}
+      <div class="foot">
+        ${l.remaining >= 0
+          ? `<span>Залишок ${B.formatUAH(l.remaining)}</span>`
+          : `<span class="over">Понад ліміт ${B.formatUAH(-l.remaining)}</span>`}
+        ${l.perDay != null && l.remaining > 0 ? `<span>${B.formatUAH(l.perDay)}/день</span>` : ''}
+      </div>
+    </article>`).join('');
+
+  $view.innerHTML = `
+    <h1 class="title">Контроль</h1>
+    ${monthSwitcher()}
+    <section class="hero" aria-label="Підсумок місяця">
+      <div class="caption">${caption}</div>
+      <div class="big">${B.formatUAH(Math.max(big, 0))}</div>
+      ${s.phase === 'current' && s.spentToday > 0 ? `<div class="muted small">Сьогодні вже: ${B.formatUAH(s.spentToday)}</div>` : ''}
+      ${big < 0 ? `<div class="over-today">Понад денну норму на ${B.formatUAH(-big)}</div>` : ''}
+      <div style="margin-top:12px">${bar(ratio, s.status)}</div>
+      <div class="stats">
+        <div><span>Витрачено</span><b>${B.formatUAH(s.totalSpent)}</b></div>
+        <div><span>Ліміт</span><b>${B.formatUAH(s.totalLimit)}</b></div>
+        <div>${s.phase === 'current'
+          ? `<span>Днів лишилось</span><b>${s.daysLeft}</b>`
+          : `<span>Залишок</span><b>${B.formatUAH(s.totalRemaining)}</b>`}</div>
+      </div>
+    </section>
+    ${s.lines.length
+      ? `<div class="cards">${cards}</div>`
+      : `<div class="empty"><span class="emoji">🗓️</span>Лімітів на цей місяць немає.<br>Задайте їх на вкладці «Ліміти».</div>`}`;
+}
+
+// ---------- Екран «Журнал» ----------
+
+function renderJournal() {
+  const today = B.todayKyiv();
+  const byId = S.categoriesById();
+  const items = S.state.expenses
+    .filter((e) => B.monthOf(e.date) === ui.month)
+    .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1));
+
+  const groups = [];
+  for (const e of items) {
+    const last = groups.at(-1);
+    if (last?.day === e.date) last.items.push(e);
+    else groups.push({ day: e.date, items: [e] });
+  }
+
+  const html = groups.map((g) => `
+    <div class="day"><span>${esc(B.dayTitle(g.day, today))}</span><span class="num">${B.formatUAH(g.items.reduce((a, e) => a + e.amount, 0))}</span></div>
+    <div class="list">
+      ${g.items.map((e) => {
+        const c = byId.get(e.categoryId);
+        const note = [e.merchant, e.comment].filter(Boolean).join(' · ');
+        return `
+          <button class="item" data-action="edit" data-id="${esc(e.id)}">
+            ${iconHTML(c?.icon ?? '❔', c?.color ?? '#8E8E93')}
+            <span class="text">
+              <span class="block">${esc(c?.name ?? B.UNCATEGORIZED)}${e.draft ? ' <span class="badge warning">чернетка</span>' : ''}</span>
+              ${note ? `<span class="note block">${esc(note)}</span>` : ''}
+            </span>
+            <span class="amount">${B.formatUAH(e.amount)}</span>
+          </button>`;
+      }).join('')}
+    </div>`).join('');
+
+  $view.innerHTML = `
+    <h1 class="title">Журнал</h1>
+    ${monthSwitcher()}
+    ${html || '<div class="empty"><span class="emoji">🧾</span>Витрат ще немає.<br>Натисніть «＋», щоб додати першу.</div>'}`;
+}
+
+// ---------- Екран «Ліміти» ----------
+
+function renderLimits() {
+  const limits = S.limitsFor(ui.month);
+  const total = Object.values(limits).reduce((a, v) => a + v, 0);
+  const rows = S.activeCategories().map((c) => `
+    <div class="limit-row">
+      ${iconHTML(c.icon, c.color)}
+      <label for="limit-${esc(c.id)}">${esc(c.name)}</label>
+      <input id="limit-${esc(c.id)}" data-limit="${esc(c.id)}" inputmode="decimal" enterkeyhint="done"
+             value="${limits[c.id] ? esc(B.kopToInput(limits[c.id])) : ''}" placeholder="0" autocomplete="off">
+      <span class="muted">грн</span>
+    </div>`).join('');
+
+  $view.innerHTML = `
+    <h1 class="title">Ліміти</h1>
+    ${monthSwitcher()}
+    <div class="list">${rows}</div>
+    <div class="total"><span>Разом</span><span class="num">${B.formatUAH(total)}</span></div>
+    <button class="button" data-action="copy-limits">Скопіювати з місяця «${esc(B.monthTitle(B.addMonths(ui.month, -1)))}»</button>
+    <p class="hint">Оренда, комунальні, кредит і накопичення сюди не входять: вони лише в кешфлоу-плані.</p>`;
+}
+
+// ---------- Екран «Ще» ----------
+
+async function renderMore() {
+  const count = S.state.expenses.length;
+  $view.innerHTML = `
+    <h1 class="title">Ще</h1>
+    <div class="list" style="padding:14px">
+      <div><b>Дані</b></div>
+      <div class="muted small" style="margin-top:4px">Витрат у журналі: ${count}. Усе зберігається лише на цьому пристрої.</div>
+      <div class="muted small" id="persist" style="margin-top:4px"></div>
+    </div>
+    <button class="button" data-action="export">Експорт витрат у CSV</button>
+    <button class="button" data-action="import">Імпорт витрат із CSV</button>
+    <input type="file" id="csv-file" accept=".csv,text/csv,text/plain" hidden>
+    <p class="hint">Колонки CSV: Дата, Категорія, Сума, Коментар — як на вкладці «Витрати» таблиці. Дати: ДД.ММ.РРРР. Однакові рядки повторно не імпортуються. Робіть експорт хоча б раз на тиждень як резервну копію.</p>`;
+
+  const $persist = document.getElementById('persist');
+  if (navigator.storage?.persisted) {
+    const persisted = await navigator.storage.persisted();
+    $persist.textContent = persisted
+      ? 'Сховище постійне: браузер не видалятиме дані сам.'
+      : 'Порада: встановіть застосунок на головний екран («Поділитися» → «На початковий екран»), щоб дані не очищувались.';
+  }
+}
+
+// ---------- Швидке додавання / редагування ----------
+
+const sheet = { input: '', categoryId: null, date: '', comment: '', editingId: null, details: false };
+
+function openSheet(expense = null) {
+  const today = B.todayKyiv();
+  Object.assign(sheet, expense
+    ? { input: B.kopToInput(expense.amount), categoryId: expense.categoryId, date: expense.date,
+        comment: expense.comment ?? '', editingId: expense.id, details: true }
+    : { input: '', categoryId: null, date: B.monthOf(today) === ui.month ? today : B.firstDay(ui.month),
+        comment: '', editingId: null, details: false });
+  renderSheet();
+  $sheet.showModal();
+}
+
+function closeSheet() { $sheet.close(); }
+
+function canSave() { return B.inputToKop(sheet.input) > 0 && sheet.categoryId; }
+
+function renderSheet() {
+  const today = B.todayKyiv();
+  const chips = S.activeCategories().map((c) => `
+    <button class="chip" data-action="pick" data-id="${esc(c.id)}" aria-pressed="${sheet.categoryId === c.id}"
+            style="--chip-color:${esc(c.color)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('');
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', '⌫'];
+
+  $sheet.innerHTML = `
+    <div class="sheet-inner">
+      <div class="grabber"></div>
+      <div class="sheet-head">
+        <button data-action="close">Скасувати</button>
+        <h2 id="sheet-title">${sheet.editingId ? 'Редагування' : 'Нова витрата'}</h2>
+        <button data-action="details" aria-label="Дата й коментар" aria-expanded="${sheet.details}">${sheet.details ? 'Сховати' : 'Дата'}</button>
+      </div>
+      <div class="amount-display" aria-live="polite">
+        <span class="value ${sheet.input ? '' : 'placeholder'}" id="amount-value">${esc(B.displayInput(sheet.input))}</span><span class="cur">грн</span>
+        <div class="amount-tools">
+          <button class="pill" data-action="paste">📋 Вставити</button>
+          ${!sheet.details && sheet.date !== today ? `<span class="pill">${esc(B.dayTitle(sheet.date, today))}</span>` : ''}
+        </div>
+      </div>
+      <div class="chips" role="group" aria-label="Категорія">${chips}</div>
+      ${sheet.details ? `
+        <div class="details">
+          <input type="date" id="sheet-date" value="${esc(sheet.date)}" aria-label="Дата">
+          <input type="text" id="sheet-comment" value="${esc(sheet.comment)}" placeholder="Коментар" enterkeyhint="done" autocomplete="off">
+        </div>` : ''}
+      <div class="keypad">
+        ${keys.map((k) => `<button data-key="${k}" aria-label="${k === '⌫' ? 'Стерти' : k === ',' ? 'Кома' : k}">${k}</button>`).join('')}
+      </div>
+      <button class="button primary" data-action="save" ${canSave() ? '' : 'disabled'}>${sheet.editingId ? 'Зберегти' : 'Додати'}</button>
+      ${sheet.editingId ? '<button class="button danger" data-action="delete">Видалити витрату</button>' : ''}
+    </div>`;
+}
+
+function updateAmount() {
+  const $value = document.getElementById('amount-value');
+  $value.textContent = B.displayInput(sheet.input);
+  $value.classList.toggle('placeholder', !sheet.input);
+  $sheet.querySelector('[data-action="save"]').disabled = !canSave();
+}
+
+function pressKey(key) {
+  const next = B.typeKey(sheet.input, key);
+  if (next !== sheet.input) { sheet.input = next; haptic(); updateAmount(); }
+}
+
+function saveSheet() {
+  if (!canSave()) return;
+  const data = { date: sheet.date, amount: B.inputToKop(sheet.input), categoryId: sheet.categoryId, comment: sheet.comment.trim() };
+  if (sheet.editingId) S.updateExpense(sheet.editingId, data);
+  else S.addExpense(data);
+  haptic();
+  closeSheet();
+  toast(`${sheet.editingId ? 'Збережено' : 'Додано'}: ${B.formatUAH(data.amount)}`);
+  warnIfNeeded(data.categoryId, B.monthOf(data.date));
+}
+
+/** Після збереження: попередження, якщо категорія перейшла в «Увага» чи «Перевищено». */
+function warnIfNeeded(categoryId, month) {
+  const s = B.summarize({ month, today: B.todayKyiv(), categories: S.state.categories, limits: S.limitsFor(month), expenses: S.state.expenses });
+  const line = s.lines.find((l) => l.id === categoryId);
+  if (!line || line.status === 'ok') return;
+  setTimeout(() => {
+    toast(line.status === 'exceeded'
+      ? `⛔ ${line.name}: понад ліміт на ${B.formatUAH(-line.remaining)}`
+      : `⚠️ ${line.name}: витрачено ${Math.round(line.ratio * 100)}% ліміту`);
+  }, 2300);
+}
+
+// ---------- Події ----------
+
+function render() {
+  for (const b of document.querySelectorAll('.tabbar button')) {
+    const active = b.dataset.tab === ui.tab;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-current', active ? 'page' : 'false');
+  }
+  $fab.hidden = !(ui.tab === 'control' || ui.tab === 'journal');
+  ({ control: renderControl, journal: renderJournal, limits: renderLimits, more: renderMore })[ui.tab]();
+}
+
+document.querySelector('.tabbar').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-tab]');
+  if (!button || button.dataset.tab === ui.tab) return;
+  ui.tab = button.dataset.tab;
+  haptic();
+  render();
+  window.scrollTo({ top: 0 });
+});
+
+$fab.addEventListener('click', () => { haptic(); openSheet(); });
+
+$view.addEventListener('click', async (event) => {
+  const el = event.target.closest('[data-action]');
+  if (!el) return;
+  const action = el.dataset.action;
+  if (action === 'month') {
+    const delta = Number(el.dataset.delta);
+    ui.month = delta === 0 ? B.monthOf(B.todayKyiv()) : B.addMonths(ui.month, delta);
+    haptic();
+    render();
+  } else if (action === 'edit') {
+    const expense = S.state.expenses.find((e) => e.id === el.dataset.id);
+    if (expense) openSheet(expense);
+  } else if (action === 'copy-limits') {
+    const from = B.addMonths(ui.month, -1);
+    if (confirm(`Замінити ліміти «${B.monthTitle(ui.month)}» лімітами «${B.monthTitle(from)}»?`)) {
+      S.copyLimits(from, ui.month);
+      toast('Ліміти скопійовано');
+    }
+  } else if (action === 'export') {
+    await exportCSV();
+  } else if (action === 'import') {
+    document.getElementById('csv-file').click();
+  }
+});
+
+$view.addEventListener('change', async (event) => {
+  const input = event.target;
+  if (input.dataset?.limit) {
+    const amount = input.value.trim() ? B.parseAmount(input.value) : 0;
+    if (amount === null) { toast('Не схоже на суму'); return; }
+    S.setLimit(ui.month, input.dataset.limit, amount);
+    return;
+  }
+  if (input.id === 'csv-file' && input.files?.[0]) {
+    const text = await input.files[0].text();
+    const { items, skipped } = B.expensesFromCSV(text);
+    if (!items.length) { toast('У файлі не знайдено витрат'); return; }
+    if (!confirm(`Імпортувати ${items.length} витрат?${skipped ? ` Пропущено рядків без дати чи суми: ${skipped}.` : ''}`)) return;
+    const { added, duplicates } = S.importExpenses(items);
+    toast(`Імпортовано: ${added}${duplicates ? `, дублікатів пропущено: ${duplicates}` : ''}`);
+  }
+});
+
+$view.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && event.target.dataset?.limit) event.target.blur();
+});
+
+async function exportCSV() {
+  const csv = '﻿' + B.expensesToCSV(S.state.expenses, S.categoriesById());
+  const name = `budget-${B.todayKyiv()}.csv`;
+  const file = new File([csv], name, { type: 'text/csv' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (error) {
+      if (error.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$sheet.addEventListener('click', async (event) => {
+  if (event.target === $sheet) { closeSheet(); return; } // тап по затемненню
+  const key = event.target.closest('[data-key]');
+  if (key) { pressKey(key.dataset.key); return; }
+  const el = event.target.closest('[data-action]');
+  if (!el) return;
+  switch (el.dataset.action) {
+    case 'close': closeSheet(); break;
+    case 'pick':
+      sheet.categoryId = el.dataset.id;
+      haptic();
+      for (const chip of $sheet.querySelectorAll('.chip')) chip.setAttribute('aria-pressed', String(chip.dataset.id === sheet.categoryId));
+      updateAmount();
+      break;
+    case 'details': sheet.details = !sheet.details; renderSheet(); break;
+    case 'paste': {
+      try {
+        const amount = B.parseAmount(await navigator.clipboard.readText());
+        if (amount > 0) { sheet.input = B.kopToInput(amount); haptic(); updateAmount(); } else toast('У буфері немає суми');
+      } catch {
+        toast('Немає доступу до буфера');
+      }
+      break;
+    }
+    case 'save': saveSheet(); break;
+    case 'delete':
+      if (confirm('Видалити витрату?')) { S.deleteExpense(sheet.editingId); closeSheet(); toast('Видалено'); }
+      break;
+  }
+});
+
+$sheet.addEventListener('input', (event) => {
+  if (event.target.id === 'sheet-comment') sheet.comment = event.target.value;
+  if (event.target.id === 'sheet-date' && event.target.value) sheet.date = event.target.value;
+});
+
+// Фізична клавіатура (Mac, iPad).
+$sheet.addEventListener('keydown', (event) => {
+  if (event.target.tagName === 'INPUT') return;
+  if (/^[0-9]$/.test(event.key) || event.key === ',' || event.key === '.') pressKey(event.key);
+  else if (event.key === 'Backspace') pressKey('⌫');
+  else if (event.key === 'Enter') saveSheet();
+});
+
+S.subscribe(() => render());
+
+// Перемальовуємо, коли застосунок повертається з фону (могла змінитися дата).
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
+render();
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js');
+}
+navigator.storage?.persist?.();
