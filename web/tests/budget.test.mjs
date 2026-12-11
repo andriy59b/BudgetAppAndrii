@@ -229,3 +229,27 @@ test('покупка за категорією в день виплати — д
   assert.equal(days[0].low, 20000);
   assert.equal(days[0].end, 50000 - 30000 + 2060000 - 543500);
 });
+
+test('накопичення: скільки можна відкласти, щоб до наступної виплати лишалось 500 грн', () => {
+  const planned = [
+    { date: '2027-01-25', categoryId: null, amount: 180500, savings: true, id: 's1' },
+    { date: '2027-01-31', categoryId: null, amount: 150000 },
+    { date: '2027-02-10', categoryId: 'food', amount: 400000 },
+  ];
+  const incomes = [{ date: '2027-01-25', amount: 2080000 }, { date: '2027-02-14', amount: 620000 }];
+  const { days } = B.projectCashflow({ today: '2027-01-20', to: '2027-02-14', balance: 100000, planned, incomes });
+  const advice = B.savingsAdvice({ days, item: planned[0], incomes });
+  // після 25.01: 1000 + 20800 − 1805 = 19995; 31.01: 18495; 10.02: 14495 — найнижче до 14.02
+  assert.equal(advice.low.balance, 1449500);
+  assert.equal(advice.low.day, '2027-02-10');
+  assert.equal(advice.extra, 1449500 - 50000);
+  assert.equal(advice.recommended, 180500 + 1399500);
+  // без наступної виплати — даних бракує
+  assert.equal(B.savingsAdvice({ days, item: { date: '2027-02-20', amount: 1 }, incomes }), null);
+  // забагато: рекомендація не від'ємна
+  const tight = B.projectCashflow({ today: '2027-01-20', to: '2027-02-14', balance: 0,
+    planned: [{ ...planned[0], amount: 2500000 }], incomes });
+  const a2 = B.savingsAdvice({ days: tight.days, item: { ...planned[0], amount: 2500000 }, incomes });
+  assert.ok(a2.extra < 0);
+  assert.equal(a2.recommended, Math.max(0, 2500000 + a2.extra));
+});

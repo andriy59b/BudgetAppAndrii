@@ -1,7 +1,7 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
-export const APP_VERSION = '0.3.3';
+export const APP_VERSION = '0.4.0';
 
 const ui = {
   showDone: false,
@@ -67,10 +67,82 @@ function summary() {
 const FIXED_ID = '__fixed';
 const FIXED_ICON = '🏠';
 const FIXED_COLOR = '#AC8E68';
+const SAVINGS_ID = '__savings';
+const SAVINGS_ICON = '🐷';
+const SAVINGS_COLOR = '#FF9FD6';
 
 function plannedCategory(p, byId = S.categoriesById()) {
+  if (p.savings) return { name: S.SAVINGS, icon: SAVINGS_ICON, color: SAVINGS_COLOR };
   const c = byId.get(p.categoryId);
   return c ?? { name: S.FIXED, icon: FIXED_ICON, color: FIXED_COLOR };
+}
+
+// ---------- Накопичення (розділ у «Грошах») ----------
+
+function savingsSection(balance, today) {
+  const minBalance = S.state.minBalance ?? B.DEFAULT_MIN_BALANCE;
+  const items = S.state.planned.filter((p) => p.savings).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const done = items.filter((p) => p.doneAt).reduce((a, p) => a + p.amount, 0);
+  const open = items.filter((p) => !p.doneAt);
+  const openSum = open.reduce((a, p) => a + p.amount, 0);
+  const total = S.state.savingsStart + done;
+
+  // Прогноз до останньої виплати, щоб для кожного накопичення бачити вікно до наступної.
+  let days = [];
+  if (balance != null && open.length) {
+    const to = S.state.incomes.map((i) => i.date).sort().at(-1) ?? today;
+    if (to >= today) days = B.projectCashflow({ today, to, balance, planned: S.state.planned, incomes: S.state.incomes }).days;
+  }
+
+  const rows = items.map((p) => {
+    let advice = '';
+    if (!p.doneAt) {
+      const a = days.length ? B.savingsAdvice({ days, item: p, incomes: S.state.incomes, minBalance }) : null;
+      if (balance == null) advice = '<span class="note block">Вкажіть залишок на картці, щоб перевірити суму</span>';
+      else if (!a) advice = '<span class="note block">Бракує плану до наступної виплати — суму не перевірити</span>';
+      else if (a.extra >= 0) {
+        advice = `<span class="note block ok-text">✓ До виплати лишиться мін. ${B.formatUAH(a.low.balance)} (${esc(B.dayTitle(a.low.day, today))})${a.extra >= 10000 ? ` · можна до ${B.formatUAH(a.recommended)}` : ''}</span>`;
+      } else {
+        advice = `<span class="note block overdue">⚠️ Забагато: ${esc(B.dayTitle(a.low.day, today))} лишиться ${B.formatUAH(a.low.balance)}. Рекомендовано ${B.formatUAH(a.recommended)}</span>`;
+      }
+      if (a && a.recommended !== p.amount && Math.abs(a.extra) >= 10000) {
+        advice += `<button class="link small" data-action="savings-apply" data-id="${esc(p.id)}" data-amount="${a.recommended}">Встановити ${B.formatUAH(a.recommended)}</button>`;
+      }
+    }
+    return `
+      <div class="item plan ${p.doneAt ? 'done' : ''}">
+        <button class="plan-main" data-action="edit-plan" data-id="${esc(p.id)}">
+          ${iconHTML(SAVINGS_ICON, SAVINGS_COLOR)}
+          <span class="text"><span class="block">${esc(p.title || S.SAVINGS)} · ${esc(B.dayTitle(p.paidDate ?? p.date, today))}</span>
+            ${p.doneAt ? '<span class="note block">відкладено</span>' : ''}</span>
+          <span class="amount">${B.formatUAH(p.amount)}</span>
+        </button>
+        ${p.doneAt
+          ? `<button class="check done" data-action="plan-undo" data-id="${esc(p.id)}" aria-label="Скасувати">✓</button>`
+          : `<button class="check" data-action="plan-done" data-id="${esc(p.id)}" aria-label="Позначити відкладеним">✓</button>`}
+      </div>
+      ${advice ? `<div class="advice">${advice}</div>` : ''}`;
+  }).join('');
+
+  return `
+    <div class="section-head">
+      <h2>Накопичення</h2>
+      <button class="pill" data-action="add-savings">＋ Відкласти</button>
+    </div>
+    <section class="hero savings">
+      <button class="hero-tap" data-action="set-savings-start" aria-label="Змінити початкову суму накопичень">
+        <div class="caption">Накопичено всього ✎</div>
+        <div class="big">${B.formatUAH(total)}</div>
+      </button>
+      <div class="stats">
+        <div><span>Було до плану</span><b>${B.formatUAH(S.state.savingsStart)}</b></div>
+        <div><span>Відкладено</span><b>${B.formatUAH(done)}</b></div>
+        <div><span>Заплановано</span><b>${B.formatUAH(openSum)}</b></div>
+      </div>
+      ${openSum ? `<div class="muted small" style="margin-top:8px">Після всіх запланованих: ${B.formatUAH(total + openSum)}</div>` : ''}
+    </section>
+    ${items.length ? `<div class="list">${rows}</div>` : '<p class="hint">Накопичень ще не заплановано. Правило: 25-го після резерву на оренду й конвертів відкладати все, що лишається понад витрати до 14-го і 500 грн запасу.</p>'}
+    <p class="hint">Галочка — гроші справді відкладено: вони зменшують залишок на картці й додаються до «Накопичено всього». Перевірка суми: прогноз до наступної виплати з мінімальним залишком ${B.formatUAH(minBalance)}.</p>`;
 }
 
 /** Список запланованого на місяць: спершу неоплачене за датою, оплачене згорнуте. */
@@ -282,7 +354,8 @@ function renderMoney() {
       <button class="pill" data-action="add-income">＋ Надходження</button>
     </div>
     ${incomes.length ? `<div class="list">${incomeRows}</div>` : '<p class="hint">Надходжень на цей місяць не заплановано.</p>'}
-    ${timeline}`;
+    ${timeline}
+    ${savingsSection(balance, today)}`;
 }
 
 // ---------- Екран «Журнал» ----------
@@ -400,7 +473,7 @@ function openSheet(expense = null, mode = 'expense') {
 }
 
 function openPlanSheet(item) {
-  Object.assign(sheet, { mode: 'plan', input: B.kopToInput(item.amount), categoryId: item.categoryId ?? FIXED_ID,
+  Object.assign(sheet, { mode: 'plan', input: B.kopToInput(item.amount), categoryId: item.savings ? SAVINGS_ID : item.categoryId ?? FIXED_ID,
     date: item.date, comment: item.title ?? '', editingId: item.id, details: true });
   renderSheet();
   $sheet.showModal();
@@ -422,7 +495,8 @@ function renderSheet() {
   const plan = sheet.mode === 'plan';
   const income = sheet.mode === 'income';
   const options = S.activeCategories();
-  if (plan) options.unshift({ id: FIXED_ID, name: S.FIXED, icon: FIXED_ICON, color: FIXED_COLOR });
+  if (plan) options.unshift({ id: FIXED_ID, name: S.FIXED, icon: FIXED_ICON, color: FIXED_COLOR },
+    { id: SAVINGS_ID, name: S.SAVINGS, icon: SAVINGS_ICON, color: SAVINGS_COLOR });
   const chips = options.map((c) => `
     <button class="chip" data-action="pick" data-id="${esc(c.id)}" aria-pressed="${sheet.categoryId === c.id}"
             style="--chip-color:${esc(c.color)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('');
@@ -490,7 +564,8 @@ function saveSheet() {
   }
   if (sheet.mode === 'plan') {
     const data = { date: sheet.date, amount: B.inputToKop(sheet.input),
-      categoryId: sheet.categoryId === FIXED_ID ? null : sheet.categoryId, title: sheet.comment.trim() };
+      categoryId: sheet.categoryId === FIXED_ID || sheet.categoryId === SAVINGS_ID ? null : sheet.categoryId,
+      savings: sheet.categoryId === SAVINGS_ID, title: sheet.comment.trim() };
     if (sheet.editingId) S.updatePlanned(sheet.editingId, data);
     else S.addPlanned(data);
     haptic();
@@ -569,6 +644,25 @@ $view.addEventListener('click', async (event) => {
     S.setBalance(amount, B.todayKyiv());
     haptic();
     toast(`Залишок записано: ${B.formatUAH(amount)}`);
+  } else if (action === 'set-savings-start') {
+    const answer = prompt('Скільки вже накопичено до плану, грн?', B.kopToInput(S.state.savingsStart));
+    if (answer == null) return;
+    const amount = answer.trim() ? B.parseAmount(answer) : 0;
+    if (amount == null) { toast('Не схоже на суму'); return; }
+    S.setSavingsStart(amount);
+    haptic();
+  } else if (action === 'add-savings') {
+    haptic();
+    openSheet(null, 'plan');
+    sheet.categoryId = SAVINGS_ID;
+    sheet.comment = S.SAVINGS;
+    renderSheet();
+  } else if (action === 'savings-apply') {
+    const amount = Number(el.dataset.amount);
+    if (confirm(`Змінити суму накопичення на ${B.formatUAH(amount)}?`)) {
+      S.updatePlanned(el.dataset.id, { amount });
+      haptic();
+    }
   } else if (action === 'add-income') {
     haptic();
     openSheet(null, 'income');
@@ -601,7 +695,8 @@ $view.addEventListener('click', async (event) => {
     const date = B.monthOf(today) === B.monthOf(item.date) ? today : item.date;
     S.markPlannedDone(item.id, date);
     haptic();
-    toast(item.categoryId ? `✓ Оплачено й додано у витрати: ${B.formatUAH(item.amount)}` : `✓ Оплачено: ${item.title || S.FIXED}`);
+    toast(item.savings ? `🐷 Відкладено в накопичення: ${B.formatUAH(item.amount)}`
+      : item.categoryId ? `✓ Оплачено й додано у витрати: ${B.formatUAH(item.amount)}` : `✓ Оплачено: ${item.title || S.FIXED}`);
   } else if (action === 'plan-undo') {
     if (confirm('Скасувати оплату? Пов\'язану витрату буде видалено з журналу.')) S.undoPlannedDone(el.dataset.id);
   } else if (action === 'toggle-done') {
@@ -712,7 +807,7 @@ $sheet.addEventListener('click', async (event) => {
     case 'mode':
       sheet.mode = el.dataset.mode;
       sheet.details = sheet.mode !== 'expense' || sheet.details;
-      if (sheet.categoryId === FIXED_ID) sheet.categoryId = null;
+      if (sheet.categoryId === FIXED_ID || sheet.categoryId === SAVINGS_ID) sheet.categoryId = null;
       haptic();
       renderSheet();
       break;

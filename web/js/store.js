@@ -19,6 +19,13 @@ state.planned ??= []; // поле з'явилось у v0.2
 state.incomes ??= []; // v0.3: надходження (заплановані й отримані)
 state.balance ??= null; // v0.3: записаний баланс {amount, date, at}
 state.settings ??= { projectNorms: false }; // прогноз: лише заплановане (як у таблиці) чи ще й денні норми
+state.savingsStart ??= 0; // v0.4: скільки вже було накопичено до застосунку, коп.
+
+/** Обов'язковий платіж із назвою «Накопичення…» — це накопичення (дані, вставлені до v0.4). */
+const SAVINGS_TITLE = /^накопичення/i;
+for (const p of state.planned) if (!p.categoryId && p.savings === undefined && SAVINGS_TITLE.test(p.title ?? '')) p.savings = true;
+
+export const SAVINGS = 'Накопичення';
 
 export function setSetting(key, value) {
   state.settings[key] = value;
@@ -79,8 +86,8 @@ export function deleteExpense(id) {
 
 // ---------- Заплановане ----------
 
-export function addPlanned({ date, amount, categoryId, title = '' }) {
-  state.planned.push({ id: newId(), date, amount, categoryId, title, doneAt: null, expenseId: null });
+export function addPlanned({ date, amount, categoryId, title = '', savings = false }) {
+  state.planned.push({ id: newId(), date, amount, categoryId, title, savings, doneAt: null, expenseId: null });
   commit();
 }
 
@@ -158,6 +165,11 @@ export function unreceiveIncome(id) {
   commit();
 }
 
+export function setSavingsStart(amount) {
+  state.savingsStart = amount;
+  commit();
+}
+
 export function setBalance(amount, date) {
   state.balance = { amount, date, at: Date.now() };
   commit();
@@ -184,7 +196,8 @@ export function importPlanned(items) {
       continue;
     }
     let categoryId = null;
-    if (name && name !== FIXED.toLowerCase()) {
+    const savings = name === SAVINGS.toLowerCase() || (name === FIXED.toLowerCase() && SAVINGS_TITLE.test(item.comment));
+    if (name && name !== FIXED.toLowerCase() && !savings) {
       let category = byName.get(name);
       if (!category) {
         category = { id: newId(), name: item.categoryName, icon: '🏷️', color: '#8E8E93', order: state.categories.length, archived: false };
@@ -194,7 +207,7 @@ export function importPlanned(items) {
       }
       categoryId = category.id;
     }
-    const planned = { id: newId(), date: item.date, amount: item.amount, categoryId, title: item.comment, doneAt: null, expenseId: null };
+    const planned = { id: newId(), date: item.date, amount: item.amount, categoryId, title: item.comment, savings, doneAt: null, expenseId: null };
     if (existing.has(signature(planned))) { duplicates++; continue; }
     existing.add(signature(planned));
     state.planned.push(planned);

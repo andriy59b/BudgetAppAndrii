@@ -397,3 +397,23 @@ export function projectCashflow({ today, to, balance, planned, incomes, normFor 
   }
   return { days, min };
 }
+
+// ---------- Накопичення ----------
+
+/**
+ * Скільки можна відкласти в накопичення в день `item.date`, щоб до наступного надходження
+ * (включно з ранком того дня) на картці лишалось не менше `minBalance`.
+ * Правило з таблиці: накопичення = залишок після резерву й конвертів − витрати до наступної виплати − 500.
+ * @param {ReturnType<typeof projectCashflow>['days']} days прогноз, що вже враховує це накопичення
+ * @returns {{recommended:number, extra:number, low:{day:string,balance:number}}|null} null — бракує даних
+ */
+export function savingsAdvice({ days, item, incomes, minBalance = DEFAULT_MIN_BALANCE }) {
+  const next = incomes.map((i) => i.date).filter((d) => d > item.date).sort()[0];
+  if (!next) return null;
+  const window = days.filter((d) => d.day >= item.date && d.day <= next);
+  if (!window.length || window.at(-1).day !== next) return null;
+  let low = { day: window[0].day, balance: window[0].end }; // день накопичення — після всіх операцій
+  for (const d of window.slice(1)) if (d.low < low.balance) low = { day: d.day, balance: d.low };
+  const extra = low.balance - minBalance;
+  return { recommended: Math.max(0, item.amount + extra), extra, low };
+}
