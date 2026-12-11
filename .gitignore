@@ -1,0 +1,10 @@
+# Xcode
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+build/
+.DS_Store
+# Банківські виписки та персональні дані: ніколи не комітити
+*.pdf
+statements/
