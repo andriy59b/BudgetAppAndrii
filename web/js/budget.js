@@ -336,3 +336,60 @@ export function expensesFromCSV(text) {
   }
   return { items, skipped };
 }
+
+// ---------- Гроші: баланс і прогноз по днях ----------
+
+export const DEFAULT_MIN_BALANCE = 50000; // 500 грн — правило мінімального залишку
+
+/** Чи відбулась подія після «якоря» балансу (дата + момент, коли баланс записано). */
+function afterAnchor(date, at, anchor) {
+  if (date > anchor.date) return true;
+  return date === anchor.date && (at ?? 0) > anchor.at;
+}
+
+/**
+ * Баланс зараз = записаний баланс + отримані надходження − витрати − оплачені обов'язкові платежі після запису.
+ * @param {{amount:number,date:string,at:number}|null} anchor
+ */
+export function currentBalance({ anchor, expenses, planned, incomes }) {
+  if (!anchor) return null;
+  let balance = anchor.amount;
+  for (const e of expenses) if (!e.draft && afterAnchor(e.date, e.createdAt, anchor)) balance -= e.amount;
+  for (const p of planned) if (p.doneAt && !p.categoryId && afterAnchor(p.paidDate ?? p.date, p.doneAt, anchor)) balance -= p.amount;
+  for (const i of incomes) if (i.receivedAt && afterAnchor(i.receivedDate ?? i.date, i.receivedAt, anchor)) balance += i.amount;
+  return balance;
+}
+
+/**
+ * Прогноз залишку від сьогодні до `to` включно.
+ * Прострочене (дата раніше сьогодні, але не оплачене / не отримане) переноситься на сьогодні.
+ * @param {(day:string)=>number} normFor орієнтовні щоденні витрати за категоріями на цей день
+ * @returns {{days:{day:string,items:object[],norm:number,start:number,end:number}[], min:{day:string,balance:number}|null}}
+ */
+export function projectCashflow({ today, to, balance, planned, incomes, normFor = () => 0 }) {
+  const byDay = new Map();
+  const push = (day, item) => {
+    const key = day < today ? today : day;
+    if (!byDay.has(key)) byDay.set(key, []);
+    byDay.get(key).push(item);
+  };
+  for (const i of incomes) if (!i.receivedAt && i.date <= to) push(i.date, { kind: 'income', ...i });
+  for (const p of planned) if (!p.doneAt && p.date <= to) push(p.date, { kind: 'planned', ...p });
+
+  const days = [];
+  let running = balance;
+  let min = null;
+  for (let day = today; day <= to; day = shiftDay(day, 1)) {
+    const items = (byDay.get(day) ?? []).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'income' ? 1 : -1));
+    const norm = Math.max(0, normFor(day));
+    const start = running;
+    for (const item of items) running += item.kind === 'income' ? item.amount : -item.amount;
+    running -= norm;
+    days.push({ day, items, norm, start, end: running });
+    // Найнижча точка дня: до надходжень (вони зазвичай увечері), після витрат.
+    const outflow = items.filter((x) => x.kind === 'planned').reduce((a, x) => a + x.amount, 0);
+    const low = start - outflow - norm;
+    if (!min || low < min.balance) min = { day, balance: low };
+  }
+  return { days, min };
+}

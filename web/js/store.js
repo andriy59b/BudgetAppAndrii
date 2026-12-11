@@ -16,6 +16,11 @@ function load() {
 
 export let state = load();
 state.planned ??= []; // поле з'явилось у v0.2
+state.incomes ??= []; // v0.3: надходження (заплановані й отримані)
+state.balance ??= null; // v0.3: записаний баланс {amount, date, at}
+
+/** Назви категорії в CSV, що означають надходження. */
+export const INCOME_NAMES = ['дохід', 'надходження', 'виплата'];
 
 /** Назва групи для обов'язкових платежів поза категоріями (оренда, комунальні, кредит). */
 export const FIXED = "Обов'язкові";
@@ -82,6 +87,7 @@ export function markPlannedDone(id, date) {
   const item = state.planned.find((p) => p.id === id);
   if (!item || item.doneAt) return;
   item.doneAt = Date.now();
+  item.paidDate = date;
   if (item.categoryId) {
     const expense = { id: newId(), date, amount: item.amount, categoryId: item.categoryId,
       comment: item.title, merchant: '', draft: false, createdAt: Date.now(), planId: item.id };
@@ -96,7 +102,50 @@ export function undoPlannedDone(id) {
   if (!item) return;
   if (item.expenseId) state.expenses = state.expenses.filter((e) => e.id !== item.expenseId);
   item.doneAt = null;
+  item.paidDate = null;
   item.expenseId = null;
+  commit();
+}
+
+// ---------- Надходження й баланс ----------
+
+export function addIncome({ date, amount, title = '' }) {
+  state.incomes.push({ id: newId(), date, amount, title, receivedAt: null, receivedDate: null });
+  commit();
+}
+
+export function updateIncome(id, patch) {
+  const item = state.incomes.find((i) => i.id === id);
+  if (!item) return;
+  Object.assign(item, patch);
+  commit();
+}
+
+export function deleteIncome(id) {
+  state.incomes = state.incomes.filter((i) => i.id !== id);
+  commit();
+}
+
+/** Позначає надходження отриманим; amount — фактична сума (може відрізнятися від очікуваної). */
+export function receiveIncome(id, date, amount) {
+  const item = state.incomes.find((i) => i.id === id);
+  if (!item) return;
+  item.receivedAt = Date.now();
+  item.receivedDate = date;
+  if (amount > 0) item.amount = amount;
+  commit();
+}
+
+export function unreceiveIncome(id) {
+  const item = state.incomes.find((i) => i.id === id);
+  if (!item) return;
+  item.receivedAt = null;
+  item.receivedDate = null;
+  commit();
+}
+
+export function setBalance(amount, date) {
+  state.balance = { amount, date, at: Date.now() };
   commit();
 }
 
@@ -108,8 +157,18 @@ export function importPlanned(items) {
   let added = 0;
   let duplicates = 0;
   const unknown = new Set();
+  const incomeSig = new Set(state.incomes.map((i) => `${i.date}|${i.amount}|${i.title}`));
+  let incomes = 0;
   for (const item of items) {
     const name = item.categoryName.toLowerCase();
+    if (INCOME_NAMES.includes(name)) {
+      const sig = `${item.date}|${item.amount}|${item.comment}`;
+      if (incomeSig.has(sig)) { duplicates++; continue; }
+      incomeSig.add(sig);
+      state.incomes.push({ id: newId(), date: item.date, amount: item.amount, title: item.comment, receivedAt: null, receivedDate: null });
+      incomes++;
+      continue;
+    }
     let categoryId = null;
     if (name && name !== FIXED.toLowerCase()) {
       let category = byName.get(name);
@@ -128,7 +187,7 @@ export function importPlanned(items) {
     added++;
   }
   commit();
-  return { added, duplicates, unknown: [...unknown] };
+  return { added, incomes, duplicates, unknown: [...unknown] };
 }
 
 export function limitsFor(month) { return state.limits[month] ?? {}; }

@@ -176,3 +176,45 @@ test('оплата запланованого сьогодні не зменшу
   assert.equal(s.spentToday, 10000);
   assert.equal(s.todayAllowance, 23800 - 10000); // 5000/21 = 238
 });
+
+test('баланс зараз після запису', () => {
+  const anchor = { amount: 1056800, date: '2026-12-09', at: 100 };
+  const b = B.currentBalance({
+    anchor,
+    expenses: [
+      { date: '2026-12-09', amount: 1000, createdAt: 50 },   // до запису — не рахуємо
+      { date: '2026-12-09', amount: 2000, createdAt: 150 },  // після запису
+      { date: '2026-12-10', amount: 3000, createdAt: 10 },   // наступний день
+      { date: '2026-12-08', amount: 9999, createdAt: 999 },  // раніше дати запису
+    ],
+    planned: [
+      { categoryId: null, amount: 800000, doneAt: 200, paidDate: '2026-12-10' }, // оплачена оренда
+      { categoryId: 'food', amount: 5000, doneAt: 200, paidDate: '2026-12-10' },  // уже є у витратах
+      { categoryId: null, amount: 150000, doneAt: null, date: '2026-12-31' },
+    ],
+    incomes: [{ date: '2026-12-14', amount: 600000, receivedAt: 300, receivedDate: '2026-12-14' }, { date: '2026-12-25', amount: 2060000 }],
+  });
+  assert.equal(b, 1056800 - 2000 - 3000 - 800000 + 600000);
+  assert.equal(B.currentBalance({ anchor: null, expenses: [], planned: [], incomes: [] }), null);
+});
+
+test('прогноз по днях: прострочене на сьогодні, мінімум до вечірнього надходження', () => {
+  const { days, min } = B.projectCashflow({
+    today: '2026-12-11', to: '2026-12-15', balance: 300000,
+    planned: [
+      { date: '2026-12-10', amount: 50000, title: 'прострочене' },
+      { date: '2026-12-14', amount: 100000, title: 'оренда' },
+      { date: '2026-12-20', amount: 999900, title: 'поза горизонтом' },
+      { date: '2026-12-12', amount: 1, doneAt: 1 },
+    ],
+    incomes: [{ date: '2026-12-14', amount: 600000, title: 'виплата' }],
+    normFor: () => 20000,
+  });
+  assert.equal(days.length, 5);
+  assert.equal(days[0].items.length, 1);
+  assert.equal(days[0].end, 300000 - 50000 - 20000);
+  // 14-го: старт 230000 − 2×20000 = 190000; мінімум 190000 − 100000 − 20000 = 70000, потім +6000 грн
+  assert.equal(days[3].start, 190000);
+  assert.equal(days[3].end, 190000 - 100000 - 20000 + 600000);
+  assert.deepEqual(min, { day: '2026-12-14', balance: 70000 });
+});

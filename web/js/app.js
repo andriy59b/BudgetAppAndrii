@@ -1,7 +1,7 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
-export const APP_VERSION = '0.2.1';
+export const APP_VERSION = '0.3.0';
 
 const ui = {
   showDone: false,
@@ -167,6 +167,131 @@ function renderControl() {
       : `<div class="empty"><span class="emoji">🗓️</span>Лімітів на цей місяць немає.<br>Задайте їх на вкладці «Ліміти».</div>`}`;
 }
 
+// ---------- Екран «Гроші»: баланс, надходження, план по днях ----------
+
+/** Орієнтовні щоденні витрати за категоріями (денні норми) для прогнозу. */
+function normForFactory(today) {
+  const cache = new Map();
+  return (day) => {
+    const month = B.monthOf(day);
+    if (!cache.has(month)) {
+      cache.set(month, B.summarize({ month, today, categories: S.state.categories, limits: S.limitsFor(month),
+        expenses: S.state.expenses, planned: S.state.planned }));
+    }
+    const s = cache.get(month);
+    if (day === today) return Math.max(0, s.todayAllowance ?? 0);
+    return s.lines.reduce((a, l) => a + (l.perDay ?? 0), 0);
+  };
+}
+
+function lastDay(month) { return `${month}-${String(B.daysInMonth(month)).padStart(2, '0')}`; }
+
+function renderMoney() {
+  const today = B.todayKyiv();
+  const month = ui.month;
+  const phase = B.phaseOf(month, today);
+  const byId = S.categoriesById();
+  const balance = B.currentBalance({ anchor: S.state.balance, expenses: S.state.expenses, planned: S.state.planned, incomes: S.state.incomes });
+  const minBalance = S.state.minBalance ?? B.DEFAULT_MIN_BALANCE;
+
+  const incomes = S.state.incomes.filter((i) => B.monthOf(i.date) === month).sort((a, b) => (a.date < b.date ? -1 : 1));
+  const received = incomes.filter((i) => i.receivedAt).reduce((a, i) => a + i.amount, 0);
+  const expected = incomes.filter((i) => !i.receivedAt).reduce((a, i) => a + i.amount, 0);
+  const plannedMonth = S.state.planned.filter((p) => B.monthOf(p.date) === month);
+  const plannedOpen = plannedMonth.filter((p) => !p.doneAt).reduce((a, p) => a + p.amount, 0);
+  const plannedAll = plannedMonth.reduce((a, p) => a + p.amount, 0);
+
+  let projection = null;
+  if (balance != null && phase !== 'past') {
+    const all = B.projectCashflow({ today, to: lastDay(month), balance, planned: S.state.planned, incomes: S.state.incomes, normFor: normForFactory(today) });
+    const days = all.days.filter((d) => B.monthOf(d.day) === month);
+    let min = null;
+    for (const d of days) {
+      const outflow = d.items.filter((x) => x.kind === 'planned').reduce((a, x) => a + x.amount, 0);
+      const low = d.start - outflow - d.norm;
+      if (!min || low < min.balance) min = { day: d.day, balance: low };
+    }
+    projection = { days, min, end: days.at(-1)?.end ?? balance, start: days[0]?.start ?? balance };
+  }
+
+  const balanceCard = balance == null
+    ? `<section class="hero"><div class="caption">Залишок на картці</div>
+         <p class="muted" style="margin:6px 0 12px">Вкажіть, скільки зараз на картці, щоб бачити прогноз по днях.</p>
+         <button class="button primary" data-action="set-balance">Вказати залишок</button></section>`
+    : `<section class="hero" aria-label="Гроші">
+        <button class="hero-tap" data-action="set-balance" aria-label="Змінити залишок">
+          <div class="caption">На картці зараз ✎</div>
+          <div class="big">${B.formatUAH(balance)}</div>
+        </button>
+        <div class="stats">
+          <div><span>Надійшло</span><b>${B.formatUAH(received)}</b></div>
+          <div><span>Очікується</span><b>${B.formatUAH(expected)}</b></div>
+          <div><span>Заплановано</span><b>${B.formatUAH(plannedOpen)}</b></div>
+        </div>
+        ${projection ? `
+          <div class="stats two">
+            <div><span>${phase === 'future' ? 'На початок місяця' : 'На кінець місяця'}</span><b>${B.formatUAH(phase === 'future' ? projection.start : projection.end)}</b></div>
+            <div><span>Найменше (${esc(B.dayTitle(projection.min.day, today))})</span>
+              <b class="${projection.min.balance < minBalance ? 'neg' : ''}">${B.formatUAH(projection.min.balance)}</b></div>
+          </div>
+          ${projection.min.balance < minBalance ? `<div class="over-today">⚠️ Залишок опуститься нижче ${B.formatUAH(minBalance)}</div>` : ''}` : ''}
+      </section>`;
+
+  const incomeRows = incomes.map((i) => `
+    <div class="item plan ${i.receivedAt ? 'done' : ''}">
+      <button class="plan-main" data-action="edit-income" data-id="${esc(i.id)}">
+        <span class="icon" style="background:#30d15833" aria-hidden="true">💰</span>
+        <span class="text"><span class="block">${esc(i.title || 'Надходження')}</span>
+          <span class="note block">${esc(B.dayTitle(i.receivedDate ?? i.date, today))}${i.receivedAt ? ' · отримано' : ''}</span></span>
+        <span class="amount plus">+${B.formatUAH(i.amount)}</span>
+      </button>
+      ${i.receivedAt
+        ? `<button class="check done" data-action="income-undo" data-id="${esc(i.id)}" aria-label="Скасувати отримання">✓</button>`
+        : `<button class="check" data-action="income-receive" data-id="${esc(i.id)}" aria-label="Позначити отриманим">✓</button>`}
+    </div>`).join('');
+
+  let timeline = '';
+  if (projection) {
+    const norm = projection.days.find((d) => d.day !== today)?.norm ?? 0;
+    const eventDays = projection.days.filter((d) => d.items.length || d.day === projection.min.day);
+    timeline = `
+      <div class="section-head"><h2>По днях</h2></div>
+      <p class="hint">Прогноз враховує заплановане, очікувані надходження та щоденні витрати за лімітами (≈ ${B.formatUAH(norm)}/день).</p>
+      ${eventDays.length ? eventDays.map((d) => `
+        <div class="day"><span>${esc(B.dayTitle(d.day, today))}</span>
+          <span class="num ${d.end < minBalance ? 'neg' : ''}">залишок ≈ ${B.formatUAH(d.end)}</span></div>
+        <div class="list">
+          ${d.items.length ? d.items.map((x) => {
+            if (x.kind === 'income') {
+              return `<button class="item" data-action="edit-income" data-id="${esc(x.id)}">
+                <span class="icon" style="background:#30d15833" aria-hidden="true">💰</span>
+                <span class="text"><span class="block">${esc(x.title || 'Надходження')}</span>${x.date < today ? '<span class="note block overdue">очікувалось раніше</span>' : ''}</span>
+                <span class="amount plus">+${B.formatUAH(x.amount)}</span></button>`;
+            }
+            const c = plannedCategory(x, byId);
+            return `<button class="item" data-action="edit-plan" data-id="${esc(x.id)}">
+              ${iconHTML(c.icon, c.color)}
+              <span class="text"><span class="block">${esc(x.title || c.name)}</span>
+                <span class="note block ${x.date < today ? 'overdue' : ''}">${x.date < today ? 'прострочено · ' : ''}${esc(c.name)}</span></span>
+              <span class="amount">−${B.formatUAH(x.amount)}</span></button>`;
+          }).join('') : '<div class="item muted small">Лише щоденні витрати — найнижча точка місяця</div>'}
+        </div>`).join('') : '<p class="hint">До кінця місяця нічого не заплановано.</p>'}`;
+  } else if (phase === 'past') {
+    timeline = `<p class="hint">Минулий місяць: заплановано було ${B.formatUAH(plannedAll)}, надійшло ${B.formatUAH(received)}.</p>`;
+  }
+
+  $view.innerHTML = `
+    <h1 class="title">Гроші</h1>
+    ${monthSwitcher()}
+    ${balanceCard}
+    <div class="section-head">
+      <h2>Надходження</h2>
+      <button class="pill" data-action="add-income">＋ Надходження</button>
+    </div>
+    ${incomes.length ? `<div class="list">${incomeRows}</div>` : '<p class="hint">Надходжень на цей місяць не заплановано.</p>'}
+    ${timeline}`;
+}
+
 // ---------- Екран «Журнал» ----------
 
 function renderJournal() {
@@ -251,7 +376,7 @@ async function renderMore() {
     <textarea id="paste-csv" class="paste" rows="6" placeholder="Дата,Категорія,Сума,Коментар&#10;24.12.2026,Подарунки,1350,Різдво"></textarea>
     <button class="button" data-action="paste-plan">Додати як заплановане</button>
     <button class="button" data-action="paste-expenses">Додати як витрати</button>
-    <p class="hint">Для плану категорія «${esc(S.FIXED)}» означає платіж поза категоріями: оренда, комунальні, кредит. Коментар стає назвою.</p>`;
+    <p class="hint">Для плану категорія «Дохід» додає очікуване надходження, а «${esc(S.FIXED)}» означає платіж поза категоріями: оренда, комунальні, кредит. Коментар стає назвою.</p>`;
 
   const $persist = document.getElementById('persist');
   if (navigator.storage?.persisted) {
@@ -289,17 +414,26 @@ function openPlanSheet(item) {
 
 function closeSheet() { $sheet.close(); }
 
-function canSave() { return B.inputToKop(sheet.input) > 0 && sheet.categoryId; }
+function canSave() { return B.inputToKop(sheet.input) > 0 && (sheet.mode === 'income' || sheet.categoryId); }
+
+function openIncomeSheet(item) {
+  Object.assign(sheet, { mode: 'income', input: B.kopToInput(item.amount), categoryId: null,
+    date: item.date, comment: item.title ?? '', editingId: item.id, details: true });
+  renderSheet();
+  $sheet.showModal();
+}
 
 function renderSheet() {
   const today = B.todayKyiv();
   const plan = sheet.mode === 'plan';
+  const income = sheet.mode === 'income';
   const options = S.activeCategories();
   if (plan) options.unshift({ id: FIXED_ID, name: S.FIXED, icon: FIXED_ICON, color: FIXED_COLOR });
   const chips = options.map((c) => `
     <button class="chip" data-action="pick" data-id="${esc(c.id)}" aria-pressed="${sheet.categoryId === c.id}"
             style="--chip-color:${esc(c.color)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('');
-  const title = sheet.editingId ? (plan ? 'Заплановане' : 'Редагування') : (plan ? 'Запланувати' : 'Нова витрата');
+  const title = income ? (sheet.editingId ? 'Надходження' : 'Нове надходження')
+    : sheet.editingId ? (plan ? 'Заплановане' : 'Редагування') : (plan ? 'Запланувати' : 'Нова витрата');
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', '⌫'];
 
   $sheet.innerHTML = `
@@ -308,12 +442,13 @@ function renderSheet() {
       <div class="sheet-head">
         <button data-action="close">Скасувати</button>
         <h2 id="sheet-title">${title}</h2>
-        ${plan ? '<span style="min-width:44px"></span>' : `<button data-action="details" aria-label="Дата й коментар" aria-expanded="${sheet.details}">${sheet.details ? 'Сховати' : 'Дата'}</button>`}
+        ${plan || income ? '<span style="min-width:44px"></span>' : `<button data-action="details" aria-label="Дата й коментар" aria-expanded="${sheet.details}">${sheet.details ? 'Сховати' : 'Дата'}</button>`}
       </div>
       ${sheet.editingId ? '' : `
-        <div class="segmented" role="tablist">
-          <button role="tab" data-action="mode" data-mode="expense" aria-selected="${!plan}">Витрата</button>
-          <button role="tab" data-action="mode" data-mode="plan" aria-selected="${plan}">Запланувати</button>
+        <div class="segmented three" role="tablist">
+          <button role="tab" data-action="mode" data-mode="expense" aria-selected="${sheet.mode === 'expense'}">Витрата</button>
+          <button role="tab" data-action="mode" data-mode="plan" aria-selected="${plan}">План</button>
+          <button role="tab" data-action="mode" data-mode="income" aria-selected="${income}">Дохід</button>
         </div>`}
       <div class="amount-display" aria-live="polite">
         <span class="value ${sheet.input ? '' : 'placeholder'}" id="amount-value">${esc(B.displayInput(sheet.input))}</span><span class="cur">грн</span>
@@ -322,17 +457,17 @@ function renderSheet() {
           ${!sheet.details && sheet.date !== today ? `<span class="pill">${esc(B.dayTitle(sheet.date, today))}</span>` : ''}
         </div>
       </div>
-      <div class="chips" role="group" aria-label="Категорія">${chips}</div>
+      ${income ? '' : `<div class="chips" role="group" aria-label="Категорія">${chips}</div>`}
       ${sheet.details ? `
         <div class="details">
           <input type="date" id="sheet-date" value="${esc(sheet.date)}" aria-label="Дата">
-          <input type="text" id="sheet-comment" value="${esc(sheet.comment)}" placeholder="${plan ? 'Назва, напр. «Оренда» чи «Подарунок на Різдво»' : 'Коментар'}" enterkeyhint="done" autocomplete="off">
+          <input type="text" id="sheet-comment" value="${esc(sheet.comment)}" placeholder="${income ? 'Назва, напр. «Виплата 25-го»' : plan ? 'Назва, напр. «Оренда» чи «Подарунок на Різдво»' : 'Коментар'}" enterkeyhint="done" autocomplete="off">
         </div>` : ''}
       <div class="keypad">
         ${keys.map((k) => `<button data-key="${k}" aria-label="${k === '⌫' ? 'Стерти' : k === ',' ? 'Кома' : k}">${k}</button>`).join('')}
       </div>
       <button class="button primary" data-action="save" ${canSave() ? '' : 'disabled'}>${sheet.editingId ? 'Зберегти' : plan ? 'Запланувати' : 'Додати'}</button>
-      ${sheet.editingId ? `<button class="button danger" data-action="delete">${plan ? 'Видалити з плану' : 'Видалити витрату'}</button>` : ''}
+      ${sheet.editingId ? `<button class="button danger" data-action="delete">${income ? 'Видалити надходження' : plan ? 'Видалити з плану' : 'Видалити витрату'}</button>` : ''}
     </div>`;
 }
 
@@ -350,6 +485,15 @@ function pressKey(key) {
 
 function saveSheet() {
   if (!canSave()) return;
+  if (sheet.mode === 'income') {
+    const data = { date: sheet.date, amount: B.inputToKop(sheet.input), title: sheet.comment.trim() };
+    if (sheet.editingId) S.updateIncome(sheet.editingId, data);
+    else S.addIncome(data);
+    haptic();
+    closeSheet();
+    toast(`💰 Очікується: ${B.formatUAH(data.amount)} — ${B.dayTitle(data.date)}`);
+    return;
+  }
   if (sheet.mode === 'plan') {
     const data = { date: sheet.date, amount: B.inputToKop(sheet.input),
       categoryId: sheet.categoryId === FIXED_ID ? null : sheet.categoryId, title: sheet.comment.trim() };
@@ -389,8 +533,8 @@ function render() {
     b.classList.toggle('active', active);
     b.setAttribute('aria-current', active ? 'page' : 'false');
   }
-  $fab.hidden = !(ui.tab === 'control' || ui.tab === 'journal');
-  ({ control: renderControl, journal: renderJournal, limits: renderLimits, more: renderMore })[ui.tab]();
+  $fab.hidden = !(ui.tab === 'control' || ui.tab === 'journal' || ui.tab === 'money');
+  ({ control: renderControl, money: renderMoney, journal: renderJournal, limits: renderLimits, more: renderMore })[ui.tab]();
 }
 
 document.querySelector('.tabbar').addEventListener('click', (event) => {
@@ -422,6 +566,34 @@ $view.addEventListener('click', async (event) => {
       S.copyLimits(from, ui.month);
       toast('Ліміти скопійовано');
     }
+  } else if (action === 'set-balance') {
+    const current = B.currentBalance({ anchor: S.state.balance, expenses: S.state.expenses, planned: S.state.planned, incomes: S.state.incomes });
+    const answer = prompt('Скільки зараз на картці, грн?', current != null ? B.kopToInput(current) : '');
+    if (answer == null) return;
+    const amount = B.parseAmount(answer);
+    if (amount == null) { toast('Не схоже на суму'); return; }
+    S.setBalance(amount, B.todayKyiv());
+    haptic();
+    toast(`Залишок записано: ${B.formatUAH(amount)}`);
+  } else if (action === 'add-income') {
+    haptic();
+    openSheet(null, 'income');
+  } else if (action === 'edit-income') {
+    const item = S.state.incomes.find((i) => i.id === el.dataset.id);
+    if (item) openIncomeSheet(item);
+  } else if (action === 'income-receive') {
+    const item = S.state.incomes.find((i) => i.id === el.dataset.id);
+    if (!item) return;
+    const answer = prompt(`Скільки прийшло? (очікувалось ${B.formatNumber(item.amount)} грн)`, B.kopToInput(item.amount));
+    if (answer == null) return;
+    const amount = B.parseAmount(answer);
+    if (!amount) { toast('Не схоже на суму'); return; }
+    const today = B.todayKyiv();
+    S.receiveIncome(item.id, B.monthOf(today) === B.monthOf(item.date) ? today : item.date, amount);
+    haptic();
+    toast(`💰 Отримано: ${B.formatUAH(amount)}`);
+  } else if (action === 'income-undo') {
+    if (confirm('Позначити як ще не отримане?')) S.unreceiveIncome(el.dataset.id);
   } else if (action === 'add-plan') {
     haptic();
     openSheet(null, 'plan');
@@ -448,8 +620,8 @@ $view.addEventListener('click', async (event) => {
     const what = action === 'paste-plan' ? 'запланованих' : 'витрат';
     if (!confirm(`Додати ${items.length} ${what}?${skipped ? ` Пропущено рядків без дати чи суми: ${skipped}.` : ''}`)) return;
     if (action === 'paste-plan') {
-      const { added, duplicates, unknown } = S.importPlanned(items);
-      toast(`У план додано: ${added}${duplicates ? `, дублікатів: ${duplicates}` : ''}${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
+      const { added, incomes, duplicates, unknown } = S.importPlanned(items);
+      toast(`У план додано: ${added}${incomes ? `, надходжень: ${incomes}` : ''}${duplicates ? `, дублікатів: ${duplicates}` : ''}${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
     } else {
       const { added, duplicates } = S.importExpenses(items);
       toast(`Додано витрат: ${added}${duplicates ? `, дублікатів: ${duplicates}` : ''}`);
@@ -524,13 +696,15 @@ $sheet.addEventListener('click', async (event) => {
     }
     case 'save': saveSheet(); break;
     case 'delete':
-      if (sheet.mode === 'plan') {
+      if (sheet.mode === 'income') {
+        if (confirm('Видалити надходження?')) { S.deleteIncome(sheet.editingId); closeSheet(); toast('Видалено'); }
+      } else if (sheet.mode === 'plan') {
         if (confirm('Видалити з плану?')) { S.deletePlanned(sheet.editingId); closeSheet(); toast('Видалено з плану'); }
       } else if (confirm('Видалити витрату?')) { S.deleteExpense(sheet.editingId); closeSheet(); toast('Видалено'); }
       break;
     case 'mode':
       sheet.mode = el.dataset.mode;
-      sheet.details = sheet.mode === 'plan' || sheet.details;
+      sheet.details = sheet.mode !== 'expense' || sheet.details;
       if (sheet.categoryId === FIXED_ID) sheet.categoryId = null;
       haptic();
       renderSheet();

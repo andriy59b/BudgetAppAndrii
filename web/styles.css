@@ -135,7 +135,7 @@ h1.title { font-size: 1.9rem; font-weight: 800; margin: 8px 4px 4px; letter-spac
 /* Таббар */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 4;
-  display: grid; grid-template-columns: repeat(4, 1fr);
+  display: grid; grid-template-columns: repeat(5, 1fr);
   padding: 6px 8px calc(var(--safe-bottom) + 4px);
   background: rgba(22, 22, 24, 0.82); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
   border-top: 1px solid rgba(84, 84, 88, 0.35);
@@ -230,3 +230,11 @@ h1.title { font-size: 1.9rem; font-weight: 800; margin: 8px 4px 4px; letter-spac
 .sheet-inner.compact .details input { min-height: 40px; padding: 9px 12px; }
 .sheet-inner.compact .amount-tools { display: none; }
 .sheet-inner.compact .chips { min-height: 52px; }
+
+/* Гроші */
+.hero-tap { background: none; border: 0; padding: 0; text-align: left; width: 100%; }
+.hero .stats.two { grid-template-columns: 1fr 1fr; }
+.hero .stats.two div:nth-child(2) { text-align: right; }
+.neg { color: var(--exceeded) !important; }
+.amount.plus { color: var(--ok); }
+.segmented.three { grid-template-columns: repeat(3, 1fr); }
