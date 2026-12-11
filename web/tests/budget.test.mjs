@@ -139,3 +139,40 @@ test('CSV: крапка з комою, українська кома в сумі
   assert.deepEqual(r.items, [{ date: '2026-12-09', categoryName: 'Транспорт', amount: 123450, comment: 'Uklon' }]);
   assert.equal(r.skipped, 1);
 });
+
+test('заплановане зменшує денну норму, оплачене й обов\'язкове — ні', () => {
+  const s = B.summarize({
+    month: '2026-12', today: '2026-12-11', categories: cats,
+    limits: { food: 500000, cafe: 0 },
+    expenses: [e('2026-12-03', 'food', 625)],
+    planned: [
+      { date: '2026-12-24', categoryId: 'food', amount: 105000 },
+      { date: '2026-12-20', categoryId: 'food', amount: 50000, doneAt: 1 },
+      { date: '2026-12-31', categoryId: 'cafe', amount: 30000 },
+      { date: '2026-12-22', categoryId: null, amount: 800000 },
+      { date: '2027-01-23', categoryId: 'food', amount: 999900 },
+    ],
+  });
+  const food = s.lines.find((l) => l.id === 'food');
+  assert.equal(food.planned, 105000);
+  assert.equal(food.status, 'ok', 'статус рахується лише за фактом');
+  assert.equal(food.perDay, 15800); // (5000 − 625 − 1050) / 21 = 158,3 → 158
+  const cafe = s.lines.find((l) => l.id === 'cafe');
+  assert.equal(cafe.planned, 30000, 'категорія без ліміту, але з планом, показується');
+  assert.equal(cafe.perDay, 0);
+  assert.equal(s.fixedPlanned, 800000);
+  assert.equal(s.totalPlanned, 135000);
+});
+
+test('оплата запланованого сьогодні не зменшує сьогоднішню норму', () => {
+  const s = B.summarize({
+    month: '2026-12', today: '2026-12-11', categories: cats,
+    limits: { food: 500000, transport: 90000 },
+    expenses: [e('2026-12-11', 'transport', 900, { planId: 'p1' }), e('2026-12-11', 'food', 100)],
+    planned: [{ date: '2026-12-11', categoryId: 'transport', amount: 90000, doneAt: 1 }],
+  });
+  const transport = s.lines.find((l) => l.id === 'transport');
+  assert.equal(transport.perDay, 0);
+  assert.equal(s.spentToday, 10000);
+  assert.equal(s.todayAllowance, 23800 - 10000); // 5000/21 = 238
+});

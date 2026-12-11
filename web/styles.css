@@ -77,7 +77,8 @@ h1.title { font-size: 1.9rem; font-weight: 800; margin: 8px 4px 4px; letter-spac
 .cat .name { font-weight: 650; }
 .cat .sub { color: var(--muted); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
 .cat .foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; }
-.cat .foot .over { color: var(--exceeded); }
+.cat .foot { gap: 8px; }
+.cat .foot .over { color: var(--exceeded); text-align: right; }
 .icon {
   width: 40px; height: 40px; border-radius: 12px; flex: none;
   display: grid; place-items: center; font-size: 1.3rem;
@@ -203,3 +204,29 @@ h1.title { font-size: 1.9rem; font-weight: 800; margin: 8px 4px 4px; letter-spac
   *, .sheet[open] { animation: none !important; transition: none !important; }
 }
 .block { display: block; }
+
+/* Розділи й заплановане */
+.section-head { display: flex; align-items: center; justify-content: space-between; margin: 22px 4px 8px; }
+.section-head h2 { font-size: 1.15rem; margin: 0; }
+.item.plan { padding: 0 8px 0 0; }
+.plan-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; background: none; border: 0; text-align: left; padding: 10px 6px 10px 14px; min-height: 56px; }
+.item.plan.done .plan-main { opacity: 0.45; }
+.item.plan.done .amount { text-decoration: line-through; }
+.check { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--fill); background: none; color: transparent; font-weight: 800; }
+.check:active { transform: scale(0.9); }
+.check.done { background: var(--ok); border-color: var(--ok); color: #000; }
+.note.overdue { color: var(--warning); }
+.plan-foot { display: flex; justify-content: space-between; align-items: center; margin: 8px 6px 0; color: var(--muted); font-size: 0.85rem; }
+.plan-foot b { color: var(--text); }
+.link { background: none; border: 0; color: var(--accent); padding: 8px 0; min-height: 36px; }
+.segmented { display: grid; grid-template-columns: 1fr 1fr; background: var(--fill); border-radius: 12px; padding: 3px; }
+.segmented button { border: 0; background: none; border-radius: 9px; min-height: 36px; font-size: 0.9rem; font-weight: 600; color: var(--muted); }
+.segmented button[aria-selected="true"] { background: var(--card-2); color: var(--text); }
+.paste { width: 100%; background: var(--card); color: var(--text); border: 0; border-radius: 16px; padding: 12px; font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sheet { overflow-y: auto; }
+.sheet-inner.compact { gap: 8px; }
+.sheet-inner.compact .keypad button { min-height: 44px; font-size: 1.3rem; }
+.sheet-inner.compact .amount-display .value { font-size: clamp(2rem, 11vw, 3rem); }
+.sheet-inner.compact .details input { min-height: 40px; padding: 9px 12px; }
+.sheet-inner.compact .amount-tools { display: none; }
+.sheet-inner.compact .chips { min-height: 52px; }

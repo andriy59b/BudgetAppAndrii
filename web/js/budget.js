@@ -168,8 +168,10 @@ export function perDay(remaining, days) {
  * @param {{id:string,name:string,icon:string,color:string,order:number,archived?:boolean}[]} p.categories
  * @param {Record<string, number>} p.limits ліміти місяця: id категорії → копійки
  * @param {{date:string,amount:number,categoryId:string|null,draft?:boolean}[]} p.expenses
+ * @param {{date:string,amount:number,categoryId:string|null,doneAt?:number|null}[]} [p.planned]
+ *   заплановані витрати; categoryId = null — обов'язковий платіж поза категоріями
  */
-export function summarize({ month, today, categories, limits, expenses }) {
+export function summarize({ month, today, categories, limits, expenses, planned = [] }) {
   const phase = phaseOf(month, today);
   const days = daysLeft(month, today);
   const known = new Map(categories.map((c) => [c.id, c]));
@@ -182,8 +184,18 @@ export function summarize({ month, today, categories, limits, expenses }) {
     const key = known.has(e.categoryId) ? e.categoryId : UNCATEGORIZED;
     spent.set(key, (spent.get(key) ?? 0) + e.amount);
     // Для поточного місяця норма рахується від залишку на початок дня.
-    if (phase !== 'current' || e.date < today) spentBefore.set(key, (spentBefore.get(key) ?? 0) + e.amount);
-    if (e.date === today) spentToday += e.amount;
+    // Оплата запланованого (planId) вже була врахована в нормі, тож не «з'їдає» сьогоднішній день.
+    if (e.planId || phase !== 'current' || e.date < today) spentBefore.set(key, (spentBefore.get(key) ?? 0) + e.amount);
+    if (e.date === today && !e.planId) spentToday += e.amount;
+  }
+
+  // Ще не оплачене заплановане зменшує денну норму своєї категорії.
+  const plannedLeft = new Map();
+  let fixedLeft = 0;
+  for (const p of planned) {
+    if (p.doneAt || monthOf(p.date) !== month) continue;
+    if (known.has(p.categoryId)) plannedLeft.set(p.categoryId, (plannedLeft.get(p.categoryId) ?? 0) + p.amount);
+    else fixedLeft += p.amount;
   }
 
   const ordered = categories.filter((c) => !c.archived || spent.has(c.id)).sort((a, b) => a.order - b.order);
@@ -195,14 +207,16 @@ export function summarize({ month, today, categories, limits, expenses }) {
   for (const c of ordered) {
     const limit = limits[c.id] ?? 0;
     const s = spent.get(c.id) ?? 0;
-    if (limit <= 0 && s <= 0) continue;
+    const pl = plannedLeft.get(c.id) ?? 0;
+    if (limit <= 0 && s <= 0 && pl <= 0) continue;
     const before = spentBefore.get(c.id) ?? 0;
     lines.push({
       id: c.id, name: c.name, icon: c.icon, color: c.color,
       limit, spent: s, remaining: limit - s,
       ratio: limit > 0 ? s / limit : s > 0 ? 1 : 0,
       status: statusOf(limit, s),
-      perDay: phase === 'past' ? null : perDay(limit - before, days),
+      planned: pl,
+      perDay: phase === 'past' ? null : perDay(limit - before - pl, days),
     });
   }
 
@@ -217,6 +231,8 @@ export function summarize({ month, today, categories, limits, expenses }) {
     todayAllowance: phase === 'past' ? null : phase === 'future' ? sumPerDay : sumPerDay - spentToday,
     totalLimit, totalSpent, totalRemaining: totalLimit - totalSpent,
     status: statusOf(totalLimit, totalSpent),
+    totalPlanned: lines.reduce((a, l) => a + l.planned, 0),
+    fixedPlanned: fixedLeft,
     worst,
   };
 }

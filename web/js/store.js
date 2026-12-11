@@ -15,6 +15,10 @@ function load() {
 }
 
 export let state = load();
+state.planned ??= []; // поле з'явилось у v0.2
+
+/** Назва групи для обов'язкових платежів поза категоріями (оренда, комунальні, кредит). */
+export const FIXED = "Обов'язкові";
 
 function commit() {
   localStorage.setItem(KEY, JSON.stringify(state));
@@ -49,7 +53,82 @@ export function updateExpense(id, patch) {
 
 export function deleteExpense(id) {
   state.expenses = state.expenses.filter((e) => e.id !== id);
+  // Якщо витрата була оплатою запланованого, план знову стає невиконаним.
+  for (const p of state.planned) if (p.expenseId === id) { p.doneAt = null; p.expenseId = null; }
   commit();
+}
+
+// ---------- Заплановане ----------
+
+export function addPlanned({ date, amount, categoryId, title = '' }) {
+  state.planned.push({ id: newId(), date, amount, categoryId, title, doneAt: null, expenseId: null });
+  commit();
+}
+
+export function updatePlanned(id, patch) {
+  const item = state.planned.find((p) => p.id === id);
+  if (!item) return;
+  Object.assign(item, patch);
+  commit();
+}
+
+export function deletePlanned(id) {
+  state.planned = state.planned.filter((p) => p.id !== id);
+  commit();
+}
+
+/** Позначає оплаченим. Для категорії створює витрату на вказану дату. */
+export function markPlannedDone(id, date) {
+  const item = state.planned.find((p) => p.id === id);
+  if (!item || item.doneAt) return;
+  item.doneAt = Date.now();
+  if (item.categoryId) {
+    const expense = { id: newId(), date, amount: item.amount, categoryId: item.categoryId,
+      comment: item.title, merchant: '', draft: false, createdAt: Date.now(), planId: item.id };
+    state.expenses.push(expense);
+    item.expenseId = expense.id;
+  }
+  commit();
+}
+
+export function undoPlannedDone(id) {
+  const item = state.planned.find((p) => p.id === id);
+  if (!item) return;
+  if (item.expenseId) state.expenses = state.expenses.filter((e) => e.id !== item.expenseId);
+  item.doneAt = null;
+  item.expenseId = null;
+  commit();
+}
+
+/** Імпорт плану з CSV (Дата, Категорія, Сума, Коментар → назва). Дублікати пропускаються. */
+export function importPlanned(items) {
+  const byName = new Map(state.categories.map((c) => [c.name.toLowerCase(), c]));
+  const signature = (p) => `${p.date}|${p.amount}|${p.categoryId}|${p.title}`;
+  const existing = new Set(state.planned.map(signature));
+  let added = 0;
+  let duplicates = 0;
+  const unknown = new Set();
+  for (const item of items) {
+    const name = item.categoryName.toLowerCase();
+    let categoryId = null;
+    if (name && name !== FIXED.toLowerCase()) {
+      let category = byName.get(name);
+      if (!category) {
+        category = { id: newId(), name: item.categoryName, icon: '🏷️', color: '#8E8E93', order: state.categories.length, archived: false };
+        state.categories.push(category);
+        byName.set(name, category);
+        unknown.add(item.categoryName);
+      }
+      categoryId = category.id;
+    }
+    const planned = { id: newId(), date: item.date, amount: item.amount, categoryId, title: item.comment, doneAt: null, expenseId: null };
+    if (existing.has(signature(planned))) { duplicates++; continue; }
+    existing.add(signature(planned));
+    state.planned.push(planned);
+    added++;
+  }
+  commit();
+  return { added, duplicates, unknown: [...unknown] };
 }
 
 export function limitsFor(month) { return state.limits[month] ?? {}; }

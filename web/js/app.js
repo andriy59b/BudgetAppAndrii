@@ -2,6 +2,7 @@ import * as B from './budget.js';
 import * as S from './store.js';
 
 const ui = {
+  showDone: false,
   tab: 'control',
   month: B.monthOf(B.todayKyiv()),
 };
@@ -57,7 +58,59 @@ function summary() {
     categories: S.state.categories,
     limits: S.limitsFor(ui.month),
     expenses: S.state.expenses,
+    planned: S.state.planned,
   });
+}
+
+const FIXED_ID = '__fixed';
+const FIXED_ICON = '🏠';
+const FIXED_COLOR = '#AC8E68';
+
+function plannedCategory(p, byId = S.categoriesById()) {
+  const c = byId.get(p.categoryId);
+  return c ?? { name: S.FIXED, icon: FIXED_ICON, color: FIXED_COLOR };
+}
+
+/** Список запланованого на місяць: спершу неоплачене за датою, оплачене згорнуте. */
+function plannedSection(month) {
+  const today = B.todayKyiv();
+  const byId = S.categoriesById();
+  const items = S.state.planned.filter((p) => B.monthOf(p.date) === month).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  const open = items.filter((p) => !p.doneAt);
+  const done = items.filter((p) => p.doneAt);
+  const total = open.reduce((a, p) => a + p.amount, 0);
+
+  const row = (p) => {
+    const c = plannedCategory(p, byId);
+    const overdue = !p.doneAt && p.date < today;
+    return `
+      <div class="item plan ${p.doneAt ? 'done' : ''}">
+        <button class="plan-main" data-action="edit-plan" data-id="${esc(p.id)}">
+          ${iconHTML(c.icon, c.color)}
+          <span class="text">
+            <span class="block">${esc(p.title || c.name)}</span>
+            <span class="note block ${overdue ? 'overdue' : ''}">${esc(B.dayTitle(p.date, today))} · ${esc(c.name)}</span>
+          </span>
+          <span class="amount">${B.formatUAH(p.amount)}</span>
+        </button>
+        ${p.doneAt
+          ? `<button class="check done" data-action="plan-undo" data-id="${esc(p.id)}" aria-label="Скасувати оплату">✓</button>`
+          : `<button class="check" data-action="plan-done" data-id="${esc(p.id)}" aria-label="Позначити оплаченим">✓</button>`}
+      </div>`;
+  };
+
+  return `
+    <div class="section-head">
+      <h2>Заплановано</h2>
+      <button class="pill" data-action="add-plan">＋ Запланувати</button>
+    </div>
+    ${items.length ? `
+      <div class="list">${open.map(row).join('')}${ui.showDone ? done.map(row).join('') : ''}</div>
+      <div class="plan-foot">
+        <span>${open.length ? `Ще до оплати: <b class="num">${B.formatUAH(total)}</b>` : 'Усе оплачено 🎉'}</span>
+        ${done.length ? `<button class="link" data-action="toggle-done">${ui.showDone ? 'Сховати оплачене' : `Оплачено: ${done.length}`}</button>` : ''}
+      </div>`
+      : '<p class="hint">На цей місяць нічого не заплановано.</p>'}`;
 }
 
 // ---------- Екран «Контроль» ----------
@@ -85,6 +138,7 @@ function renderControl() {
           : `<span class="over">Понад ліміт ${B.formatUAH(-l.remaining)}</span>`}
         ${l.perDay != null && l.remaining > 0 ? `<span>${B.formatUAH(l.perDay)}/день</span>` : ''}
       </div>
+      ${l.planned > 0 ? `<div class="foot"><span>📌 Заплановано ще ${B.formatUAH(l.planned)}</span>${l.planned > Math.max(l.remaining, 0) ? '<span class="over">не вміщається в ліміт</span>' : ''}</div>` : ''}
     </article>`).join('');
 
   $view.innerHTML = `
@@ -104,6 +158,8 @@ function renderControl() {
           : `<span>Залишок</span><b>${B.formatUAH(s.totalRemaining)}</b>`}</div>
       </div>
     </section>
+    ${plannedSection(ui.month)}
+    <div class="section-head"><h2>Категорії</h2></div>
     ${s.lines.length
       ? `<div class="cards">${cards}</div>`
       : `<div class="empty"><span class="emoji">🗓️</span>Лімітів на цей місяць немає.<br>Задайте їх на вкладці «Ліміти».</div>`}`;
@@ -186,7 +242,13 @@ async function renderMore() {
     <button class="button" data-action="export">Експорт витрат у CSV</button>
     <button class="button" data-action="import">Імпорт витрат із CSV</button>
     <input type="file" id="csv-file" accept=".csv,text/csv,text/plain" hidden>
-    <p class="hint">Колонки CSV: Дата, Категорія, Сума, Коментар — як на вкладці «Витрати» таблиці. Дати: ДД.ММ.РРРР. Однакові рядки повторно не імпортуються. Робіть експорт хоча б раз на тиждень як резервну копію.</p>`;
+    <p class="hint">Колонки CSV: Дата, Категорія, Сума, Коментар — як на вкладці «Витрати» таблиці. Дати: ДД.ММ.РРРР. Однакові рядки повторно не імпортуються. Робіть експорт хоча б раз на тиждень як резервну копію.</p>
+
+    <div class="section-head"><h2>Вставити текстом</h2></div>
+    <textarea id="paste-csv" class="paste" rows="6" placeholder="Дата,Категорія,Сума,Коментар&#10;24.12.2026,Подарунки,1350,Різдво"></textarea>
+    <button class="button" data-action="paste-plan">Додати як заплановане</button>
+    <button class="button" data-action="paste-expenses">Додати як витрати</button>
+    <p class="hint">Для плану категорія «${esc(S.FIXED)}» означає платіж поза категоріями: оренда, комунальні, кредит. Коментар стає назвою.</p>`;
 
   const $persist = document.getElementById('persist');
   if (navigator.storage?.persisted) {
@@ -199,15 +261,25 @@ async function renderMore() {
 
 // ---------- Швидке додавання / редагування ----------
 
-const sheet = { input: '', categoryId: null, date: '', comment: '', editingId: null, details: false };
+const sheet = { mode: 'expense', input: '', categoryId: null, date: '', comment: '', editingId: null, details: false };
 
-function openSheet(expense = null) {
+function defaultDate() {
   const today = B.todayKyiv();
+  return B.monthOf(today) === ui.month ? today : B.firstDay(ui.month);
+}
+
+function openSheet(expense = null, mode = 'expense') {
   Object.assign(sheet, expense
-    ? { input: B.kopToInput(expense.amount), categoryId: expense.categoryId, date: expense.date,
+    ? { mode: 'expense', input: B.kopToInput(expense.amount), categoryId: expense.categoryId, date: expense.date,
         comment: expense.comment ?? '', editingId: expense.id, details: true }
-    : { input: '', categoryId: null, date: B.monthOf(today) === ui.month ? today : B.firstDay(ui.month),
-        comment: '', editingId: null, details: false });
+    : { mode, input: '', categoryId: null, date: defaultDate(), comment: '', editingId: null, details: mode === 'plan' });
+  renderSheet();
+  $sheet.showModal();
+}
+
+function openPlanSheet(item) {
+  Object.assign(sheet, { mode: 'plan', input: B.kopToInput(item.amount), categoryId: item.categoryId ?? FIXED_ID,
+    date: item.date, comment: item.title ?? '', editingId: item.id, details: true });
   renderSheet();
   $sheet.showModal();
 }
@@ -218,19 +290,28 @@ function canSave() { return B.inputToKop(sheet.input) > 0 && sheet.categoryId; }
 
 function renderSheet() {
   const today = B.todayKyiv();
-  const chips = S.activeCategories().map((c) => `
+  const plan = sheet.mode === 'plan';
+  const options = S.activeCategories();
+  if (plan) options.unshift({ id: FIXED_ID, name: S.FIXED, icon: FIXED_ICON, color: FIXED_COLOR });
+  const chips = options.map((c) => `
     <button class="chip" data-action="pick" data-id="${esc(c.id)}" aria-pressed="${sheet.categoryId === c.id}"
             style="--chip-color:${esc(c.color)}">${esc(c.icon)} ${esc(c.name)}</button>`).join('');
+  const title = sheet.editingId ? (plan ? 'Заплановане' : 'Редагування') : (plan ? 'Запланувати' : 'Нова витрата');
   const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '0', '⌫'];
 
   $sheet.innerHTML = `
-    <div class="sheet-inner">
+    <div class="sheet-inner ${sheet.details ? 'compact' : ''}">
       <div class="grabber"></div>
       <div class="sheet-head">
         <button data-action="close">Скасувати</button>
-        <h2 id="sheet-title">${sheet.editingId ? 'Редагування' : 'Нова витрата'}</h2>
-        <button data-action="details" aria-label="Дата й коментар" aria-expanded="${sheet.details}">${sheet.details ? 'Сховати' : 'Дата'}</button>
+        <h2 id="sheet-title">${title}</h2>
+        ${plan ? '<span style="min-width:44px"></span>' : `<button data-action="details" aria-label="Дата й коментар" aria-expanded="${sheet.details}">${sheet.details ? 'Сховати' : 'Дата'}</button>`}
       </div>
+      ${sheet.editingId ? '' : `
+        <div class="segmented" role="tablist">
+          <button role="tab" data-action="mode" data-mode="expense" aria-selected="${!plan}">Витрата</button>
+          <button role="tab" data-action="mode" data-mode="plan" aria-selected="${plan}">Запланувати</button>
+        </div>`}
       <div class="amount-display" aria-live="polite">
         <span class="value ${sheet.input ? '' : 'placeholder'}" id="amount-value">${esc(B.displayInput(sheet.input))}</span><span class="cur">грн</span>
         <div class="amount-tools">
@@ -242,13 +323,13 @@ function renderSheet() {
       ${sheet.details ? `
         <div class="details">
           <input type="date" id="sheet-date" value="${esc(sheet.date)}" aria-label="Дата">
-          <input type="text" id="sheet-comment" value="${esc(sheet.comment)}" placeholder="Коментар" enterkeyhint="done" autocomplete="off">
+          <input type="text" id="sheet-comment" value="${esc(sheet.comment)}" placeholder="${plan ? 'Назва, напр. «Оренда» чи «Подарунок на Різдво»' : 'Коментар'}" enterkeyhint="done" autocomplete="off">
         </div>` : ''}
       <div class="keypad">
         ${keys.map((k) => `<button data-key="${k}" aria-label="${k === '⌫' ? 'Стерти' : k === ',' ? 'Кома' : k}">${k}</button>`).join('')}
       </div>
-      <button class="button primary" data-action="save" ${canSave() ? '' : 'disabled'}>${sheet.editingId ? 'Зберегти' : 'Додати'}</button>
-      ${sheet.editingId ? '<button class="button danger" data-action="delete">Видалити витрату</button>' : ''}
+      <button class="button primary" data-action="save" ${canSave() ? '' : 'disabled'}>${sheet.editingId ? 'Зберегти' : plan ? 'Запланувати' : 'Додати'}</button>
+      ${sheet.editingId ? `<button class="button danger" data-action="delete">${plan ? 'Видалити з плану' : 'Видалити витрату'}</button>` : ''}
     </div>`;
 }
 
@@ -266,6 +347,16 @@ function pressKey(key) {
 
 function saveSheet() {
   if (!canSave()) return;
+  if (sheet.mode === 'plan') {
+    const data = { date: sheet.date, amount: B.inputToKop(sheet.input),
+      categoryId: sheet.categoryId === FIXED_ID ? null : sheet.categoryId, title: sheet.comment.trim() };
+    if (sheet.editingId) S.updatePlanned(sheet.editingId, data);
+    else S.addPlanned(data);
+    haptic();
+    closeSheet();
+    toast(`📌 Заплановано: ${B.formatUAH(data.amount)} на ${B.dayTitle(data.date)}`);
+    return;
+  }
   const data = { date: sheet.date, amount: B.inputToKop(sheet.input), categoryId: sheet.categoryId, comment: sheet.comment.trim() };
   if (sheet.editingId) S.updateExpense(sheet.editingId, data);
   else S.addExpense(data);
@@ -327,6 +418,38 @@ $view.addEventListener('click', async (event) => {
     if (confirm(`Замінити ліміти «${B.monthTitle(ui.month)}» лімітами «${B.monthTitle(from)}»?`)) {
       S.copyLimits(from, ui.month);
       toast('Ліміти скопійовано');
+    }
+  } else if (action === 'add-plan') {
+    haptic();
+    openSheet(null, 'plan');
+  } else if (action === 'edit-plan') {
+    const item = S.state.planned.find((p) => p.id === el.dataset.id);
+    if (item) openPlanSheet(item);
+  } else if (action === 'plan-done') {
+    const item = S.state.planned.find((p) => p.id === el.dataset.id);
+    if (!item) return;
+    const today = B.todayKyiv();
+    const date = B.monthOf(today) === B.monthOf(item.date) ? today : item.date;
+    S.markPlannedDone(item.id, date);
+    haptic();
+    toast(item.categoryId ? `✓ Оплачено й додано у витрати: ${B.formatUAH(item.amount)}` : `✓ Оплачено: ${item.title || S.FIXED}`);
+  } else if (action === 'plan-undo') {
+    if (confirm('Скасувати оплату? Пов\'язану витрату буде видалено з журналу.')) S.undoPlannedDone(el.dataset.id);
+  } else if (action === 'toggle-done') {
+    ui.showDone = !ui.showDone;
+    render();
+  } else if (action === 'paste-plan' || action === 'paste-expenses') {
+    const text = document.getElementById('paste-csv').value;
+    const { items, skipped } = B.expensesFromCSV(text);
+    if (!items.length) { toast('Не знайдено рядків із датою й сумою'); return; }
+    const what = action === 'paste-plan' ? 'запланованих' : 'витрат';
+    if (!confirm(`Додати ${items.length} ${what}?${skipped ? ` Пропущено рядків без дати чи суми: ${skipped}.` : ''}`)) return;
+    if (action === 'paste-plan') {
+      const { added, duplicates, unknown } = S.importPlanned(items);
+      toast(`У план додано: ${added}${duplicates ? `, дублікатів: ${duplicates}` : ''}${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
+    } else {
+      const { added, duplicates } = S.importExpenses(items);
+      toast(`Додано витрат: ${added}${duplicates ? `, дублікатів: ${duplicates}` : ''}`);
     }
   } else if (action === 'export') {
     await exportCSV();
@@ -398,7 +521,16 @@ $sheet.addEventListener('click', async (event) => {
     }
     case 'save': saveSheet(); break;
     case 'delete':
-      if (confirm('Видалити витрату?')) { S.deleteExpense(sheet.editingId); closeSheet(); toast('Видалено'); }
+      if (sheet.mode === 'plan') {
+        if (confirm('Видалити з плану?')) { S.deletePlanned(sheet.editingId); closeSheet(); toast('Видалено з плану'); }
+      } else if (confirm('Видалити витрату?')) { S.deleteExpense(sheet.editingId); closeSheet(); toast('Видалено'); }
+      break;
+    case 'mode':
+      sheet.mode = el.dataset.mode;
+      sheet.details = sheet.mode === 'plan' || sheet.details;
+      if (sheet.categoryId === FIXED_ID) sheet.categoryId = null;
+      haptic();
+      renderSheet();
       break;
   }
 });

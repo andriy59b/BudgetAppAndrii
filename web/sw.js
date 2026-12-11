@@ -1,5 +1,5 @@
 // Офлайн-кеш оболонки застосунку. Змініть VERSION після оновлення файлів.
-const VERSION = 'budget-v1';
+const VERSION = 'budget-v2';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/app.js', 'js/budget.js', 'js/store.js', 'js/seed.js',
