@@ -20,6 +20,7 @@ state.incomes ??= []; // v0.3: надходження (заплановані й
 state.balance ??= null; // v0.3: записаний баланс {amount, date, at}
 state.settings ??= { projectNorms: false }; // прогноз: лише заплановане (як у таблиці) чи ще й денні норми
 state.savingsStart ??= 0; // v0.4: скільки вже було накопичено до застосунку, коп.
+state.reminders ??= []; // v0.5: нагадування без суми {id, date, title, doneAt}
 
 /** Обов'язковий платіж із назвою «Накопичення…» — це накопичення (дані, вставлені до v0.4). */
 const SAVINGS_TITLE = /^накопичення/i;
@@ -32,13 +33,23 @@ export function setSetting(key, value) {
   commit();
 }
 
-/** Видаляє неоплачене заплановане й неотримані надходження (оплачене й отримане лишається). */
+/** Скільки в плані ще відкритого: неоплачене, неотримане, невиконані нагадування. */
+export function openPlanCount() {
+  return state.planned.filter((p) => !p.doneAt).length + state.incomes.filter((i) => !i.receivedAt).length
+    + state.reminders.filter((r) => !r.doneAt).length;
+}
+
+/** Видаляє неоплачене заплановане, неотримані надходження й невиконані нагадування (виконане лишається). */
 export function clearOpenPlan() {
-  const removed = state.planned.filter((p) => !p.doneAt).length + state.incomes.filter((i) => !i.receivedAt).length;
+  const removed = openPlanCount();
   state.planned = state.planned.filter((p) => p.doneAt);
   state.incomes = state.incomes.filter((i) => i.receivedAt);
+  state.reminders = state.reminders.filter((r) => r.doneAt);
   return removed;
 }
+
+/** Назва категорії в CSV для нагадувань (рядки без суми теж стають нагадуваннями). */
+export const REMINDER = 'Нагадування';
 
 /** Назви категорії в CSV, що означають надходження. */
 export const INCOME_NAMES = ['дохід', 'надходження', 'виплата'];
@@ -128,6 +139,32 @@ export function undoPlannedDone(id) {
   commit();
 }
 
+// ---------- Нагадування ----------
+
+export function addReminder({ date, title }) {
+  state.reminders.push({ id: newId(), date, title, doneAt: null });
+  commit();
+}
+
+export function updateReminder(id, patch) {
+  const item = state.reminders.find((r) => r.id === id);
+  if (!item) return;
+  Object.assign(item, patch);
+  commit();
+}
+
+export function deleteReminder(id) {
+  state.reminders = state.reminders.filter((r) => r.id !== id);
+  commit();
+}
+
+export function setReminderDone(id, done) {
+  const item = state.reminders.find((r) => r.id === id);
+  if (!item) return;
+  item.doneAt = done ? Date.now() : null;
+  commit();
+}
+
 // ---------- Надходження й баланс ----------
 
 export function addIncome({ date, amount, title = '' }) {
@@ -185,8 +222,19 @@ export function importPlanned(items) {
   const unknown = new Set();
   const incomeSig = new Set(state.incomes.map((i) => `${i.date}|${i.amount}|${i.title}`));
   let incomes = 0;
+  const reminderSig = new Set(state.reminders.map((r) => `${r.date}|${r.title}`));
+  let reminders = 0;
   for (const item of items) {
     const name = item.categoryName.toLowerCase();
+    if (!item.amount || name === REMINDER.toLowerCase()) {
+      const title = item.comment || item.categoryName || REMINDER;
+      const sig = `${item.date}|${title}`;
+      if (reminderSig.has(sig)) { duplicates++; continue; }
+      reminderSig.add(sig);
+      state.reminders.push({ id: newId(), date: item.date, title, doneAt: null });
+      reminders++;
+      continue;
+    }
     if (INCOME_NAMES.includes(name)) {
       const sig = `${item.date}|${item.amount}|${item.comment}`;
       if (incomeSig.has(sig)) { duplicates++; continue; }
@@ -214,7 +262,7 @@ export function importPlanned(items) {
     added++;
   }
   commit();
-  return { added, incomes, duplicates, unknown: [...unknown] };
+  return { added, incomes, reminders, duplicates, unknown: [...unknown] };
 }
 
 export function limitsFor(month) { return state.limits[month] ?? {}; }

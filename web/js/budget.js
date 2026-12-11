@@ -313,7 +313,7 @@ export function parseCSV(text) {
  * CSV → витрати. Колонки шукаються за заголовком (Дата, Категорія, Сума, Коментар).
  * @returns {{items:{date:string,categoryName:string,amount:number,comment:string}[], skipped:number}}
  */
-export function expensesFromCSV(text) {
+export function expensesFromCSV(text, { allowZero = false } = {}) {
   const rows = parseCSV(text);
   if (!rows.length) return { items: [], skipped: 0 };
   const header = rows[0].map((h) => h.trim().toLowerCase());
@@ -330,11 +330,44 @@ export function expensesFromCSV(text) {
   let skipped = 0;
   for (const r of rows.slice(hasHeader ? 1 : 0)) {
     const date = fromSheetDate(r[iDate] ?? '');
-    const amount = parseAmount(r[iSum]);
-    if (!date || !amount || amount <= 0) { skipped++; continue; }
+    let amount = parseAmount(r[iSum]);
+    // Для плану рядок без суми (або 0) — це нагадування.
+    if (allowZero && date && !amount) amount = 0;
+    if (!date || amount == null || amount < 0 || (!allowZero && amount === 0)) { skipped++; continue; }
     items.push({ date, categoryName: (r[iCat] ?? '').trim(), amount, comment: (r[iComment] ?? '').trim() });
   }
   return { items, skipped };
+}
+
+// ---------- Нагадування (події без суми) ----------
+
+/** Нагадування для екрана місяця: невиконані за датою, у поточному місяці ще й прострочені з попередніх. */
+export function remindersFor({ reminders, month, today }) {
+  const current = monthOf(today) === month;
+  const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const open = reminders
+    .filter((r) => !r.doneAt && (monthOf(r.date) === month || (current && r.date < today)))
+    .sort(byDate)
+    .map((r) => ({ ...r, overdue: r.date < today, due: r.date === today }));
+  const done = reminders.filter((r) => r.doneAt && monthOf(r.date) === month).sort(byDate);
+  return { open, done };
+}
+
+/** Скільки невиконаних нагадувань на сьогодні чи прострочено (для значка на вкладці). */
+export function dueReminders(reminders, today) {
+  return reminders.filter((r) => !r.doneAt && r.date <= today).length;
+}
+
+/** «Сьогодні», «Завтра», «через 3 дні», «прострочено на 2 дні». */
+export function daysUntil(day, today) {
+  const toUTC = (d) => { const [y, m, dd] = d.split('-').map(Number); return Date.UTC(y, m - 1, dd); };
+  const n = Math.round((toUTC(day) - toUTC(today)) / 86400000);
+  if (n === 0) return 'сьогодні';
+  if (n === 1) return 'завтра';
+  const abs = Math.abs(n);
+  const word = abs % 10 === 1 && abs % 100 !== 11 ? 'день'
+    : abs % 10 >= 2 && abs % 10 <= 4 && (abs % 100 < 12 || abs % 100 > 14) ? 'дні' : 'днів';
+  return n > 0 ? `через ${abs} ${word}` : `прострочено на ${abs} ${word}`;
 }
 
 // ---------- Гроші: баланс і прогноз по днях ----------

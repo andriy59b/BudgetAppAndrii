@@ -1,10 +1,11 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 
 const ui = {
   showDone: false,
+  showDoneReminders: false,
   tab: 'control',
   month: B.monthOf(B.todayKyiv()),
 };
@@ -153,6 +154,8 @@ function plannedSection(month) {
   const open = items.filter((p) => !p.doneAt);
   const done = items.filter((p) => p.doneAt);
   const total = open.reduce((a, p) => a + p.amount, 0);
+  const r = B.remindersFor({ reminders: S.state.reminders, month, today });
+  const hasReminders = r.open.length + r.done.length > 0; // інакше кнопка «Нагадати» живе в розділі нагадувань
 
   const row = (p) => {
     const c = plannedCategory(p, byId);
@@ -176,7 +179,10 @@ function plannedSection(month) {
   return `
     <div class="section-head">
       <h2>Заплановано</h2>
-      <button class="pill" data-action="add-plan">＋ Запланувати</button>
+      <span class="pills">
+        ${hasReminders ? '' : '<button class="pill" data-action="add-reminder" aria-label="Додати нагадування">＋ 🔔</button>'}
+        <button class="pill" data-action="add-plan">＋ Запланувати</button>
+      </span>
     </div>
     ${items.length ? `
       <div class="list">${open.map(row).join('')}${ui.showDone ? done.map(row).join('') : ''}</div>
@@ -185,6 +191,38 @@ function plannedSection(month) {
         ${done.length ? `<button class="link" data-action="toggle-done">${ui.showDone ? 'Сховати оплачене' : `Оплачено: ${done.length}`}</button>` : ''}
       </div>`
       : '<p class="hint">На цей місяць нічого не заплановано.</p>'}`;
+}
+
+/** Нагадування без суми: невиконані зверху, у поточному місяці ще й прострочені з минулих. */
+function remindersSection(month) {
+  const today = B.todayKyiv();
+  const { open, done } = B.remindersFor({ reminders: S.state.reminders, month, today });
+  if (!open.length && !done.length) return '';
+
+  const row = (r) => `
+      <div class="item plan reminder ${r.doneAt ? 'done' : ''}">
+        <button class="plan-main" data-action="edit-reminder" data-id="${esc(r.id)}">
+          <span class="icon" style="background:${REMINDER_COLOR}33" aria-hidden="true">🔔</span>
+          <span class="text">
+            <span class="block">${esc(r.title)}</span>
+            <span class="note block ${!r.doneAt && r.date <= today ? 'overdue' : ''}">${esc(B.dayTitle(r.date, today))}${r.doneAt || r.date === today ? '' : ` · ${esc(B.daysUntil(r.date, today))}`}</span>
+          </span>
+        </button>
+        ${r.doneAt
+          ? `<button class="check done" data-action="reminder-undo" data-id="${esc(r.id)}" aria-label="Повернути: ще не зроблено">✓</button>`
+          : `<button class="check" data-action="reminder-done" data-id="${esc(r.id)}" aria-label="Позначити зробленим">✓</button>`}
+      </div>`;
+
+  return `
+    <div class="section-head">
+      <h2>Нагадування</h2>
+      <button class="pill" data-action="add-reminder">＋ Нагадати</button>
+    </div>
+    <div class="list">${open.map(row).join('')}${ui.showDoneReminders ? done.map(row).join('') : ''}</div>
+    ${open.length && !done.length ? '' : `<div class="plan-foot">
+      <span>${open.length ? '' : 'Усе зроблено 🎉'}</span>
+      ${done.length ? `<button class="link" data-action="toggle-done-reminders">${ui.showDoneReminders ? 'Сховати зроблене' : `Зроблено: ${done.length}`}</button>` : ''}
+    </div>`}`;
 }
 
 // ---------- Екран «Контроль» ----------
@@ -224,6 +262,7 @@ function renderControl() {
       <div style="margin-top:12px">${bar(ratio, s.status)}</div>
       ${s.phase === 'current' ? `<div class="muted small" style="margin-top:8px">До кінця місяця днів: ${s.daysLeft}</div>` : ''}
     </section>
+    ${remindersSection(ui.month)}
     ${plannedSection(ui.month)}
     <div class="section-head"><h2>Категорії</h2></div>
     ${s.lines.length
@@ -443,7 +482,7 @@ async function renderMore() {
     <button class="button" data-action="paste-plan">Додати як заплановане</button>
     <button class="button" data-action="paste-replace">Замінити весь план вставленим</button>
     <button class="button" data-action="paste-expenses">Додати як витрати</button>
-    <p class="hint">Для плану категорія «Дохід» додає очікуване надходження, а «${esc(S.FIXED)}» означає платіж поза категоріями: оренда, комунальні, кредит. Коментар стає назвою.</p>`;
+    <p class="hint">Для плану категорія «Дохід» додає очікуване надходження, а «${esc(S.FIXED)}» означає платіж поза категоріями: оренда, комунальні, кредит. Рядок без суми, на 0 грн або з категорією «${esc(S.REMINDER)}» стає нагадуванням. Коментар стає назвою.</p>`;
 
   const $persist = document.getElementById('persist');
   if (navigator.storage?.persisted) {
@@ -481,6 +520,37 @@ function openPlanSheet(item) {
 
 function closeSheet() { $sheet.close(); }
 
+const REMINDER_COLOR = '#BF5AF2';
+
+/** Нагадування: лише назва й дата, без суми й клавіатури. */
+function openReminderSheet(item = null) {
+  Object.assign(sheet, item
+    ? { mode: 'reminder', input: '', categoryId: null, date: item.date, comment: item.title, editingId: item.id, details: true }
+    : { mode: 'reminder', input: '', categoryId: null, date: defaultDate(), comment: '', editingId: null, details: true });
+  renderSheet();
+  $sheet.showModal();
+  if (!item) $sheet.querySelector('#sheet-comment')?.focus();
+}
+
+function renderReminderSheet() {
+  $sheet.innerHTML = `
+    <div class="sheet-inner">
+      <div class="grabber"></div>
+      <div class="sheet-head">
+        <button data-action="close">Скасувати</button>
+        <h2 id="sheet-title">${sheet.editingId ? 'Нагадування' : 'Нове нагадування'}</h2>
+        <span style="min-width:44px"></span>
+      </div>
+      <div class="details">
+        <input type="text" id="sheet-comment" value="${esc(sheet.comment)}" placeholder="Що зробити, напр. «Скасувати спортзал»" enterkeyhint="done" autocomplete="off" aria-label="Що зробити">
+        <input type="date" id="sheet-date" value="${esc(sheet.date)}" aria-label="До якої дати">
+      </div>
+      <p class="hint">Нагадування без суми: не впливає на ліміти й прогноз. Показується на «Контролі», а прострочене — доки не позначите «зроблено».</p>
+      <button class="button primary" data-action="save" ${sheet.comment.trim() ? '' : 'disabled'}>${sheet.editingId ? 'Зберегти' : 'Додати нагадування'}</button>
+      ${sheet.editingId ? '<button class="button danger" data-action="delete">Видалити нагадування</button>' : ''}
+    </div>`;
+}
+
 function canSave() { return B.inputToKop(sheet.input) > 0 && (sheet.mode === 'income' || sheet.categoryId); }
 
 function openIncomeSheet(item) {
@@ -491,6 +561,7 @@ function openIncomeSheet(item) {
 }
 
 function renderSheet() {
+  if (sheet.mode === 'reminder') { renderReminderSheet(); return; }
   const today = B.todayKyiv();
   const plan = sheet.mode === 'plan';
   const income = sheet.mode === 'income';
@@ -552,6 +623,16 @@ function pressKey(key) {
 }
 
 function saveSheet() {
+  if (sheet.mode === 'reminder') {
+    const data = { date: sheet.date, title: sheet.comment.trim() };
+    if (!data.title) return;
+    if (sheet.editingId) S.updateReminder(sheet.editingId, data);
+    else S.addReminder(data);
+    haptic();
+    closeSheet();
+    toast(`🔔 ${data.title} — ${B.dayTitle(data.date)}`);
+    return;
+  }
   if (!canSave()) return;
   if (sheet.mode === 'income') {
     const data = { date: sheet.date, amount: B.inputToKop(sheet.input), title: sheet.comment.trim() };
@@ -602,6 +683,10 @@ function render() {
     b.classList.toggle('active', active);
     b.setAttribute('aria-current', active ? 'page' : 'false');
   }
+  const due = B.dueReminders(S.state.reminders, B.todayKyiv());
+  const controlTab = document.querySelector('.tabbar button[data-tab="control"]');
+  controlTab.dataset.badge = due ? String(due) : '';
+  controlTab.setAttribute('aria-label', due ? `Контроль, нагадувань на сьогодні: ${due}` : 'Контроль');
   $fab.hidden = !(ui.tab === 'control' || ui.tab === 'journal' || ui.tab === 'money');
   ({ control: renderControl, money: renderMoney, journal: renderJournal, limits: renderLimits, more: renderMore })[ui.tab]();
 }
@@ -699,26 +784,41 @@ $view.addEventListener('click', async (event) => {
       : item.categoryId ? `✓ Оплачено й додано у витрати: ${B.formatUAH(item.amount)}` : `✓ Оплачено: ${item.title || S.FIXED}`);
   } else if (action === 'plan-undo') {
     if (confirm('Скасувати оплату? Пов\'язану витрату буде видалено з журналу.')) S.undoPlannedDone(el.dataset.id);
+  } else if (action === 'add-reminder') {
+    haptic();
+    openReminderSheet();
+  } else if (action === 'edit-reminder') {
+    const item = S.state.reminders.find((r) => r.id === el.dataset.id);
+    if (item) openReminderSheet(item);
+  } else if (action === 'reminder-done') {
+    S.setReminderDone(el.dataset.id, true);
+    haptic();
+    toast('✓ Зроблено');
+  } else if (action === 'reminder-undo') {
+    S.setReminderDone(el.dataset.id, false);
+    haptic();
+  } else if (action === 'toggle-done-reminders') {
+    ui.showDoneReminders = !ui.showDoneReminders;
+    render();
   } else if (action === 'toggle-done') {
     ui.showDone = !ui.showDone;
     render();
   } else if (action === 'paste-plan' || action === 'paste-expenses' || action === 'paste-replace') {
     const text = document.getElementById('paste-csv').value;
-    const { items, skipped } = B.expensesFromCSV(text);
+    const { items, skipped } = B.expensesFromCSV(text, { allowZero: action !== 'paste-expenses' });
     if (!items.length) { toast('Не знайдено рядків із датою й сумою'); return; }
     if (action === 'paste-replace') {
-      const open = S.state.planned.filter((p) => !p.doneAt).length + S.state.incomes.filter((i) => !i.receivedAt).length;
-      if (!confirm(`Видалити весь неоплачений план і неотримані надходження (${open}) та додати ${items.length} рядків зі вставленого? Оплачене й отримане залишиться.`)) return;
+      if (!confirm(`Видалити весь неоплачений план, неотримані надходження й невиконані нагадування (${S.openPlanCount()}) та додати ${items.length} рядків зі вставленого? Оплачене, отримане й зроблене залишиться.`)) return;
       S.clearOpenPlan();
-      const { added, incomes, unknown } = S.importPlanned(items);
-      toast(`План замінено: ${added} витрат, ${incomes} надходжень${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
+      const { added, incomes, reminders, unknown } = S.importPlanned(items);
+      toast(`План замінено: ${added} витрат, ${incomes} надходжень${reminders ? `, ${reminders} нагадувань` : ''}${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
       return;
     }
     const what = action === 'paste-plan' ? 'запланованих' : 'витрат';
     if (!confirm(`Додати ${items.length} ${what}?${skipped ? ` Пропущено рядків без дати чи суми: ${skipped}.` : ''}`)) return;
     if (action === 'paste-plan') {
-      const { added, incomes, duplicates, unknown } = S.importPlanned(items);
-      toast(`У план додано: ${added}${incomes ? `, надходжень: ${incomes}` : ''}${duplicates ? `, дублікатів: ${duplicates}` : ''}${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
+      const { added, incomes, reminders, duplicates, unknown } = S.importPlanned(items);
+      toast(`У план додано: ${added}${incomes ? `, надходжень: ${incomes}` : ''}${reminders ? `, нагадувань: ${reminders}` : ''}${duplicates ? `, дублікатів: ${duplicates}` : ''}${unknown.length ? `. Нові категорії: ${unknown.join(', ')}` : ''}`);
     } else {
       const { added, duplicates } = S.importExpenses(items);
       toast(`Додано витрат: ${added}${duplicates ? `, дублікатів: ${duplicates}` : ''}`);
@@ -798,7 +898,9 @@ $sheet.addEventListener('click', async (event) => {
     }
     case 'save': saveSheet(); break;
     case 'delete':
-      if (sheet.mode === 'income') {
+      if (sheet.mode === 'reminder') {
+        if (confirm('Видалити нагадування?')) { S.deleteReminder(sheet.editingId); closeSheet(); toast('Видалено'); }
+      } else if (sheet.mode === 'income') {
         if (confirm('Видалити надходження?')) { S.deleteIncome(sheet.editingId); closeSheet(); toast('Видалено'); }
       } else if (sheet.mode === 'plan') {
         if (confirm('Видалити з плану?')) { S.deletePlanned(sheet.editingId); closeSheet(); toast('Видалено з плану'); }
@@ -815,12 +917,19 @@ $sheet.addEventListener('click', async (event) => {
 });
 
 $sheet.addEventListener('input', (event) => {
-  if (event.target.id === 'sheet-comment') sheet.comment = event.target.value;
+  if (event.target.id === 'sheet-comment') {
+    sheet.comment = event.target.value;
+    if (sheet.mode === 'reminder') $sheet.querySelector('[data-action="save"]').disabled = !sheet.comment.trim();
+  }
   if (event.target.id === 'sheet-date' && event.target.value) sheet.date = event.target.value;
 });
 
 // Фізична клавіатура (Mac, iPad).
 $sheet.addEventListener('keydown', (event) => {
+  if (sheet.mode === 'reminder') {
+    if (event.key === 'Enter' && event.target.id === 'sheet-comment') { event.preventDefault(); saveSheet(); }
+    return;
+  }
   if (event.target.tagName === 'INPUT') return;
   if (/^[0-9]$/.test(event.key) || event.key === ',' || event.key === '.') pressKey(event.key);
   else if (event.key === 'Backspace') pressKey('⌫');

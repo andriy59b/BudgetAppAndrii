@@ -247,3 +247,12 @@ h1.title { font-size: 1.9rem; font-weight: 800; margin: 8px 4px 4px; letter-spac
 .advice .note { white-space: normal; }
 .ok-text { color: var(--ok) !important; }
 .link.small { font-size: 0.8rem; min-height: 32px; padding: 4px 0; }
+
+/* Нагадування */
+.pills { display: flex; gap: 6px; }
+.tabbar button { position: relative; }
+.tabbar button[data-badge]:not([data-badge=""])::after {
+  content: attr(data-badge); position: absolute; top: 2px; left: calc(50% + 6px);
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; box-sizing: border-box;
+  background: var(--exceeded); color: #fff; font-size: 0.7rem; font-weight: 700; line-height: 18px; text-align: center;
+}

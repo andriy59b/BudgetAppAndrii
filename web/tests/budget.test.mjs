@@ -253,3 +253,44 @@ test('накопичення: скільки можна відкласти, що
   assert.ok(a2.extra < 0);
   assert.equal(a2.recommended, Math.max(0, 2500000 + a2.extra));
 });
+
+test('нагадування: місяць, прострочені з минулого, значок', () => {
+  const reminders = [
+    { id: 'a', date: '2026-12-14', title: 'Перевірити виплату', doneAt: null },
+    { id: 'b', date: '2026-12-22', title: 'Скасувати спортзал', doneAt: null },
+    { id: 'c', date: '2027-01-06', title: 'Сума на подарунок', doneAt: null },
+    { id: 'd', date: '2026-11-30', title: 'Старе', doneAt: null },
+    { id: 'e', date: '2026-12-05', title: 'Зроблене', doneAt: 1 },
+  ];
+  const dec = B.remindersFor({ reminders, month: '2026-12', today: '2026-12-14' });
+  assert.deepEqual(dec.open.map((r) => r.id), ['d', 'a', 'b']);
+  assert.equal(dec.open[0].overdue, true);
+  assert.equal(dec.open[1].due, true);
+  assert.deepEqual(dec.done.map((r) => r.id), ['e']);
+  // У майбутньому місяці прострочені з минулого не показуються.
+  const jan = B.remindersFor({ reminders, month: '2027-01', today: '2026-12-14' });
+  assert.deepEqual(jan.open.map((r) => r.id), ['c']);
+  assert.equal(B.dueReminders(reminders, '2026-12-14'), 2);
+  assert.equal(B.dueReminders(reminders, '2026-12-13'), 1);
+});
+
+test('нагадування: скільки днів лишилось', () => {
+  assert.equal(B.daysUntil('2026-12-11', '2026-12-11'), 'сьогодні');
+  assert.equal(B.daysUntil('2026-12-12', '2026-12-11'), 'завтра');
+  assert.equal(B.daysUntil('2026-12-14', '2026-12-11'), 'через 3 дні');
+  assert.equal(B.daysUntil('2026-12-22', '2026-12-11'), 'через 11 днів');
+  assert.equal(B.daysUntil('2027-01-06', '2026-12-11'), 'через 26 днів');
+  assert.equal(B.daysUntil('2026-12-10', '2026-12-11'), 'прострочено на 1 день');
+  assert.equal(B.daysUntil('2026-12-06', '2026-12-11'), 'прострочено на 5 днів');
+});
+
+test('CSV плану: рядки без суми лишаються для нагадувань, у витратах пропускаються', () => {
+  const text = 'Дата,Категорія,Сума,Коментар\n22.12.2026,Нагадування,,Скасувати спортзал\n14.12.2026,,0,Перевірити виплату\n24.12.2026,Подарунки,1350,Різдво';
+  const plan = B.expensesFromCSV(text, { allowZero: true });
+  assert.equal(plan.items.length, 3);
+  assert.equal(plan.items[0].amount, 0);
+  assert.equal(plan.items[1].amount, 0);
+  const expenses = B.expensesFromCSV(text);
+  assert.equal(expenses.items.length, 1);
+  assert.equal(expenses.skipped, 2);
+});
