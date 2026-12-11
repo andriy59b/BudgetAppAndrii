@@ -1,7 +1,7 @@
 import * as B from './budget.js';
 import * as S from './store.js';
 
-export const APP_VERSION = '0.3.1';
+export const APP_VERSION = '0.3.2';
 
 const ui = {
   showDone: false,
@@ -119,8 +119,6 @@ function plannedSection(month) {
 
 function renderControl() {
   const s = summary();
-  const caption = { current: 'Можна витратити сьогодні', future: 'На день у цьому місяці', past: 'Залишок за місяць' }[s.phase];
-  const big = s.todayAllowance ?? s.totalRemaining;
   const ratio = s.totalLimit > 0 ? s.totalSpent / s.totalLimit : 0;
 
   const cards = s.lines.map((l) => `
@@ -147,18 +145,13 @@ function renderControl() {
     <h1 class="title">Контроль</h1>
     ${monthSwitcher()}
     <section class="hero" aria-label="Підсумок місяця">
-      <div class="caption">${caption}</div>
-      <div class="big">${B.formatUAH(Math.max(big, 0))}</div>
-      ${s.phase === 'current' && s.spentToday > 0 ? `<div class="muted small">Сьогодні вже: ${B.formatUAH(s.spentToday)}</div>` : ''}
-      ${big < 0 ? `<div class="over-today">Понад денну норму на ${B.formatUAH(-big)}</div>` : ''}
-      <div style="margin-top:12px">${bar(ratio, s.status)}</div>
-      <div class="stats">
+      <div class="stats" style="margin-top:0">
         <div><span>Витрачено</span><b>${B.formatUAH(s.totalSpent)}</b></div>
         <div><span>Ліміт</span><b>${B.formatUAH(s.totalLimit)}</b></div>
-        <div>${s.phase === 'current'
-          ? `<span>Днів лишилось</span><b>${s.daysLeft}</b>`
-          : `<span>Залишок</span><b>${B.formatUAH(s.totalRemaining)}</b>`}</div>
+        <div><span>Залишок</span><b class="${s.totalRemaining < 0 ? 'neg' : ''}">${B.formatUAH(s.totalRemaining)}</b></div>
       </div>
+      <div style="margin-top:12px">${bar(ratio, s.status)}</div>
+      ${s.phase === 'current' ? `<div class="muted small" style="margin-top:8px">До кінця місяця днів: ${s.daysLeft}</div>` : ''}
     </section>
     ${plannedSection(ui.month)}
     <div class="section-head"><h2>Категорії</h2></div>
